@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#dc8d6b">
 <title>Chain Reaction</title>
 <script src="https://cdn.ably.com/lib/ably.min-1.js"></script>
 <style>
@@ -622,6 +623,46 @@
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { transition: none !important; animation: none !important; }
   }
+
+  /* ================= THEMES & DISPLAY OPTIONS (⚙️ Settings) ================= */
+  body[data-theme="midnight"] { background: radial-gradient(900px 500px at 15% -10%, rgba(120,130,220,0.35), transparent 60%), linear-gradient(165deg, #3b4371 0%, #232a4d 50%, #141a33 100%); --cell-bg: #2c3354; --cell-border: #1b2140; --bg: #4a5490; }
+  body[data-theme="ocean"]    { background: radial-gradient(900px 500px at 15% -10%, rgba(160,230,255,0.45), transparent 60%), linear-gradient(165deg, #3aa3c9 0%, #2577a3 50%, #1b4f7a 100%); --cell-bg: #d5ecf4; --cell-border: #b3d6e3; --bg: #2a86b0; }
+  body[data-theme="forest"]   { background: radial-gradient(900px 500px at 15% -10%, rgba(200,240,180,0.4), transparent 60%), linear-gradient(165deg, #5f9d6a 0%, #3c7552 50%, #24503a 100%); --cell-bg: #dcead6; --cell-border: #bcd4b4; --bg: #4a8a5a; }
+  body[data-theme="grape"]    { background: radial-gradient(900px 500px at 15% -10%, rgba(240,190,255,0.4), transparent 60%), linear-gradient(165deg, #a46bc9 0%, #74449f 50%, #4b2a77 100%); --cell-bg: #ece0f4; --cell-border: #d4c0e2; --bg: #8a52b4; }
+  body[data-theme="charcoal"] { background: radial-gradient(900px 500px at 15% -10%, rgba(255,255,255,0.12), transparent 60%), linear-gradient(165deg, #5b5f66 0%, #3a3d44 50%, #1f2125 100%); --cell-bg: #3a3d44; --cell-border: #26282d; --bg: #6b7079; }
+  body[data-theme] { background-attachment: fixed; }
+  body[data-theme="midnight"] .cell, body[data-theme="charcoal"] .cell { background-image: linear-gradient(180deg, rgba(255,255,255,0.07), rgba(255,255,255,0) 55%); }
+  body[data-theme="midnight"] .grid, body[data-theme="charcoal"] .grid, body[data-theme="midnight"] .demo-grid, body[data-theme="charcoal"] .demo-grid { background: rgba(0,0,0,0.25); }
+
+  body { --cell-radius: 10px; }
+  body[data-shape="square"] { --cell-radius: 3px; }
+  body[data-shape="circle"] { --cell-radius: 50%; }
+  .cell, .demo-cell { border-radius: var(--cell-radius); }
+
+  .dots-num { font-weight: 800; font-size: calc(var(--cell) * 0.46); line-height: 1; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,0.25); font-variant-numeric: tabular-nums; }
+
+  .cell.last-move { outline: 2.5px solid rgba(255,255,255,0.95); outline-offset: -3px; }
+  .cell.critical::after {
+    content: ''; position: absolute; inset: 2px; border-radius: inherit; pointer-events: none;
+    box-shadow: inset 0 0 0 2px rgba(255,235,120,0.95), 0 0 10px rgba(255,220,80,0.6);
+    animation: crit-pulse 1.1s ease-in-out infinite;
+  }
+  @keyframes crit-pulse { 0%,100% { opacity: 0.55; } 50% { opacity: 1; } }
+  .flying-dot { transition-duration: var(--fly-ms, 280ms); }
+
+  /* settings panel */
+  .set-h { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; opacity: 0.6; margin: 0.8rem 0 0.35rem; }
+  .set-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ol-card input[type=checkbox] { width: auto; margin: 0; padding: 0; flex-shrink: 0; }
+  .set-check { display: flex; align-items: center; gap: 6px; width: 100%; font-size: 13px; font-weight: 500; cursor: pointer; padding: 2px 0; }
+  .set-keys { font-size: 12px; line-height: 1.8; opacity: 0.8; }
+  .set-keys b { display: inline-block; padding: 0 6px; border-radius: 6px; background: #f1ebe7; border: 1px solid #e2d8d2; font-size: 11px; }
+  .theme-chip { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 8px; border-radius: 14px; border: 2px solid transparent; background: #f8f4f1; cursor: pointer; font-size: 11px; font-weight: 600; color: var(--text-dark); }
+  .theme-chip.active { border-color: var(--text-dark); background: #fff; }
+  .theme-sw { width: 54px; height: 34px; border-radius: 10px; display: flex; align-items: center; justify-content: center; box-shadow: inset 0 0 0 1px rgba(0,0,0,0.08); }
+  .theme-sw span { width: 14px; height: 14px; border-radius: 4px; box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
+  .win-stats { font-size: 12px; color: #8a6a5a; margin: 0.2rem 0 0.6rem; line-height: 1.6; }
+  #settings-btn { padding: 5px 9px; }
 </style>
 </head>
 <body>
@@ -681,6 +722,7 @@
 <div class="online-info" id="online-info" style="display:none;"></div>
 
 <div class="row sort-btn">
+  <button class="btn" id="undo-btn" onclick="undoMove()" style="display:none;" title="Undo (Z)">↶ Undo</button>
   <button class="btn" id="forfeit-btn" onclick="forfeit()" style="display:none;margin-left:4px;background:#c94f4f;color:#fff;">Forfeit</button>
 </div>
 <div class="player-bar" id="player-bar"></div>
@@ -1177,7 +1219,196 @@ function toggleOpt(checkboxId, toggleId) {
   if (!cb || !tog) return;
   cb.checked = !cb.checked;
   tog.className = 'opt-toggle' + (cb.checked ? ' on' : '');
+  if (checkboxId.indexOf('cp-') === 0) saveLocalSettings();
 }
+
+// ======== DISPLAY SETTINGS (⚙️) ========
+// Stored per browser. Applied through data-* attributes on <body> and CSS variables.
+var PREF_DEFAULTS = { theme: 'sunset', shape: 'rounded', dots: 'dots', speed: 'normal', lastMove: true, critical: false, sound: false, confirmLeave: true };
+var PREFS = (function() {
+  var p = {}; try { p = JSON.parse(localStorage.getItem('cr-prefs')) || {}; } catch (e) {}
+  var out = {}; for (var k in PREF_DEFAULTS) out[k] = (p[k] !== undefined) ? p[k] : PREF_DEFAULTS[k];
+  return out;
+})();
+var THEMES = [
+  { id: 'sunset',   name: 'Sunset',   a: '#dc8d6b', b: '#a8513c', cell: '#f0dcc8' },
+  { id: 'midnight', name: 'Midnight', a: '#3b4371', b: '#141a33', cell: '#2c3354' },
+  { id: 'ocean',    name: 'Ocean',    a: '#3aa3c9', b: '#1b4f7a', cell: '#d5ecf4' },
+  { id: 'forest',   name: 'Forest',   a: '#5f9d6a', b: '#24503a', cell: '#dcead6' },
+  { id: 'grape',    name: 'Grape',    a: '#a46bc9', b: '#4b2a77', cell: '#ece0f4' },
+  { id: 'charcoal', name: 'Charcoal', a: '#5b5f66', b: '#1f2125', cell: '#3a3d44' }
+];
+var SPEEDS = { slow: 1.7, normal: 1, fast: 0.5, turbo: 0.2 };
+function speedMul() { return SPEEDS[PREFS.speed] || 1; }
+function savePrefs() { try { localStorage.setItem('cr-prefs', JSON.stringify(PREFS)); } catch (e) {} }
+function applyPrefs() {
+  var b = document.body; if (!b) return;
+  b.setAttribute('data-theme', PREFS.theme);
+  b.setAttribute('data-shape', PREFS.shape);
+  b.setAttribute('data-dots', PREFS.dots);
+  var th = THEMES.filter(function(t) { return t.id === PREFS.theme; })[0] || THEMES[0];
+  document.documentElement.style.background = th.b;
+  document.documentElement.style.setProperty('--fly-ms', Math.round(280 * speedMul()) + 'ms');
+  var mt = document.querySelector('meta[name="theme-color"]'); if (mt) mt.content = th.a;
+  if (typeof board !== 'undefined' && board && document.getElementById('c-0-0')) updateAllCells();
+}
+function setPref(k, v) { PREFS[k] = v; savePrefs(); applyPrefs(); renderSettingsPanel(); }
+
+function openSettings() { setDisplay('settings-panel', ''); renderSettingsPanel(); }
+function closeSettings() { setDisplay('settings-panel', 'none'); }
+function renderSettingsPanel() {
+  var body = $('settings-body'); if (!body) return;
+  var panel = $('settings-panel'); if (panel && panel.style.display === 'none') return;
+  body.innerHTML = '';
+  function section(title) { var h = document.createElement('div'); h.className = 'set-h'; h.textContent = title; body.appendChild(h); var row = document.createElement('div'); row.className = 'set-row'; body.appendChild(row); return row; }
+  function choice(row, key, val, label) {
+    var b = document.createElement('button'); b.className = 'sbtn' + (PREFS[key] === val ? ' active' : ''); b.textContent = label;
+    b.onclick = function() { setPref(key, val); }; row.appendChild(b);
+  }
+  var tr = section('Theme');
+  THEMES.forEach(function(t) {
+    var b = document.createElement('button');
+    b.className = 'theme-chip' + (PREFS.theme === t.id ? ' active' : '');
+    b.innerHTML = '<span class="theme-sw" style="background:linear-gradient(160deg,' + t.a + ',' + t.b + ')"><span style="background:' + t.cell + '"></span></span>' + t.name;
+    b.onclick = function() { setPref('theme', t.id); };
+    tr.appendChild(b);
+  });
+  var sr = section('Square shape');
+  choice(sr, 'shape', 'rounded', 'Rounded'); choice(sr, 'shape', 'square', 'Square'); choice(sr, 'shape', 'circle', 'Circle');
+  var dr = section('Show dots as');
+  choice(dr, 'dots', 'dots', '\u25cf\u25cf Dots'); choice(dr, 'dots', 'numbers', '3 Numbers');
+  var spr = section('Animation speed');
+  choice(spr, 'speed', 'slow', 'Slow'); choice(spr, 'speed', 'normal', 'Normal'); choice(spr, 'speed', 'fast', 'Fast'); choice(spr, 'speed', 'turbo', 'Turbo');
+  var tg = section('Options');
+  [['lastMove', 'Highlight the last move'], ['critical', 'Mark squares about to explode (3 dots)'], ['sound', 'Sound effects'], ['confirmLeave', 'Warn before closing the tab in an online game']].forEach(function(o) {
+    var l = document.createElement('label'); l.className = 'set-check';
+    var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = !!PREFS[o[0]];
+    cb.onchange = function() { setPref(o[0], cb.checked); if (o[0] === 'sound' && cb.checked) playSound('place'); };
+    l.appendChild(cb); l.appendChild(document.createTextNode(' ' + o[1])); tg.appendChild(l);
+  });
+  var kr = section('Keyboard shortcuts');
+  kr.innerHTML = '<div class="set-keys"><b>Z</b> / <b>Ctrl+Z</b> undo (local) &nbsp; <b>Enter</b> / <b>R</b> play again &nbsp; <b>Esc</b> close window &nbsp; <b>S</b> settings &nbsp; <b>?</b> how to play</div>';
+}
+
+// ---- Sound effects (generated, no files) ----
+var audioCtx = null;
+function playSound(kind, n) {
+  if (!PREFS.sound) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    var t = audioCtx.currentTime, o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    var f = kind === 'pop' ? Math.min(220 + (n || 0) * 40, 900) : kind === 'win' ? 523 : kind === 'out' ? 160 : 440;
+    o.type = kind === 'pop' ? 'triangle' : 'sine';
+    o.frequency.setValueAtTime(f, t);
+    if (kind === 'win') { o.frequency.setValueAtTime(659, t + 0.12); o.frequency.setValueAtTime(784, t + 0.24); }
+    if (kind === 'out') o.frequency.exponentialRampToValueAtTime(80, t + 0.3);
+    var dur = kind === 'win' ? 0.45 : kind === 'out' ? 0.32 : 0.12;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(audioCtx.destination); o.start(t); o.stop(t + dur + 0.02);
+  } catch (e) {}
+}
+
+// ---- Last move + biggest chain stats ----
+var lastMoveCell = null;
+var moveExplosions = 0;
+var bestChain = { n: 0, p: -1 };
+function markLastMove(r, c) {
+  var prev = lastMoveCell; lastMoveCell = { r: r, c: c };
+  if (prev && board[prev.r] && board[prev.r][prev.c]) updateCell(prev.r, prev.c);
+  moveExplosions = 0;
+  playSound('place');
+}
+function gameStatsHtml() {
+  var parts = ['Rounds: ' + roundNum, 'Moves: ' + moveNum];
+  var html = '<div class="win-stats">' + parts.join(' \u00b7 ');
+  if (bestChain.n > 0 && bestChain.p >= 0) html += '<br>\ud83d\udca5 Biggest chain reaction: <b>' + bestChain.n + '</b> explosion' + (bestChain.n === 1 ? '' : 's') + ' by <b style="color:' + PC(bestChain.p).dot + '">' + escHtml(PN(bestChain.p)) + '</b>';
+  return html + '</div>';
+}
+
+// ---- Undo (local games) ----
+var undoStack = [];
+function pushUndo() {
+  if (gameMode !== 'local' || playgroundMode || isAI(turn)) return;
+  undoStack.push(JSON.stringify({ board: board, turn: turn, turnQueue: turnQueue, currentRoundOrder: currentRoundOrder, placed: placed, alive: alive,
+    elimOrder: elimOrder, elimInfo: elimInfo, killCounts: killCounts, roundNum: roundNum, moveNum: moveNum, lpwAnnounced: lpwAnnounced,
+    lastMoveCell: lastMoveCell, bestChain: bestChain }));
+  if (undoStack.length > 200) undoStack.shift();
+}
+function gameIsOver() { var ov = $('overlay'); return !!(ov && ov.style.display === 'flex'); }
+function undoMove() {
+  if (gameMode !== 'local' || !gameStarted || !undoStack.length || gameIsOver()) return;
+  var st = JSON.parse(undoStack.pop());
+  gameGeneration++; // stops a running cascade and any queued AI move
+  animating = false;
+  var g = $('grid'); if (g) g.querySelectorAll('.flying-dot').forEach(function(d) { d.remove(); });
+  board = st.board; turn = st.turn; turnQueue = st.turnQueue; currentRoundOrder = st.currentRoundOrder; placed = st.placed; alive = st.alive;
+  elimOrder = st.elimOrder; elimInfo = st.elimInfo; killCounts = st.killCounts; roundNum = st.roundNum; moveNum = st.moveNum; lpwAnnounced = st.lpwAnnounced;
+  lastMoveCell = st.lastMoveCell; bestChain = st.bestChain;
+  setDisplay('death-panel', 'none');
+  updateAllCells();
+  if (allPlaced()) clearBlockedSquares(); else updateBlockedSquares();
+  renderPlayerBar(); renderSideLB(); updateUI();
+}
+
+// ---- Remember local settings between visits ----
+var localSettingsLoaded = false;
+function saveLocalSettings() {
+  if (!localSettingsLoaded) return;
+  try {
+    localStorage.setItem('cr-local-settings', JSON.stringify({
+      humans: NUM_HUMANS, ais: NUM_AIS, size: SIZE, difficulty: AI_DIFFICULTY, mix: AI_MIX,
+      randomize: !!($('cp-randomize-order') || {}).checked, tournament: !!($('cp-tournament-mode') || {}).checked, lastplace: !!($('cp-lastplace-mode') || {}).checked
+    }));
+  } catch (e) {}
+}
+function loadLocalSettings() {
+  if (localSettingsLoaded) return;
+  localSettingsLoaded = true;
+  var d; try { d = JSON.parse(localStorage.getItem('cr-local-settings')); } catch (e) {}
+  if (!d) return;
+  if (SIZES.indexOf(d.size) >= 0) SIZE = d.size;
+  if (AI_DIFFICULTIES.indexOf(d.difficulty) >= 0) AI_DIFFICULTY = d.difficulty;
+  if (d.mix && typeof d.mix === 'object') AI_MIX = { on: !!d.mix.on, counts: d.mix.counts || {} };
+  var mp = maxPlayersForSize(SIZE);
+  NUM_HUMANS = Math.max(0, Math.min(mp, d.humans | 0));
+  NUM_AIS = Math.max(0, Math.min(mp - NUM_HUMANS, d.ais | 0));
+  if (NUM_HUMANS + NUM_AIS < 2) { NUM_HUMANS = 1; NUM_AIS = 1; }
+  NUM_PLAYERS = NUM_HUMANS + NUM_AIS;
+  [['cp-randomize-order', 'cp-randomize-toggle', d.randomize], ['cp-tournament-mode', 'cp-tournament-toggle', d.tournament], ['cp-lastplace-mode', 'cp-lastplace-toggle', d.lastplace]].forEach(function(x) {
+    var cb = $(x[0]), tog = $(x[1]); if (cb) cb.checked = !!x[2]; if (tog) tog.className = 'opt-toggle' + (x[2] ? ' on' : '');
+  });
+}
+
+// ---- Keyboard shortcuts ----
+document.addEventListener('keydown', function(e) {
+  var t = e.target, tag = t && t.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+  var vis = function(id) { var el = $(id); return el && el.style.display !== 'none'; };
+  if (e.key === 'Escape') {
+    if (vis('settings-panel')) return closeSettings();
+    if (vis('cp-panel')) return cancelColourPicker();
+    if (vis('ol-help')) return hideOLPanels();
+    if (vis('ol-create') || vis('ol-join')) return hideOLPanels();
+    if (vis('death-panel')) return dismissDeath();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) {
+    if ((e.key === 'z' || e.key === 'Z') && !e.altKey) { e.preventDefault(); undoMove(); }
+    return;
+  }
+  if (e.key === 'z' || e.key === 'Z') return undoMove();
+  if (e.key === 's' || e.key === 'S') return vis('settings-panel') ? closeSettings() : openSettings();
+  if (e.key === '?') return showOLPanel('ol-help');
+  if ((e.key === 'Enter' || e.key === 'r' || e.key === 'R') && gameIsOver()) {
+    var pa = $('play-again-btn'); if (pa && !pa.disabled && (gameMode !== 'online' || isHost)) { e.preventDefault(); playAgain(); }
+  }
+});
+
+// ---- Warn before closing the tab mid online game ----
+window.addEventListener('beforeunload', function(e) {
+  if (PREFS.confirmLeave && typeof gameMode !== 'undefined' && gameMode === 'online' && gameStarted && !isSpectator) { e.preventDefault(); e.returnValue = ''; }
+});
 
 var COLORS = [
   // Reds
@@ -1628,6 +1859,7 @@ function renderMixUI(containerId, count, onChange) {
 }
 
 function buildDifficultyButtons() {
+  saveLocalSettings();
   var c = document.getElementById('difficulty-btns');
   if (!c) return;
   c.innerHTML = '';
@@ -1833,6 +2065,7 @@ var placed, alive, wins;
 function maxPlayers() { return maxPlayersForSize(SIZE); }
 
 function buildPlayerButtons() {
+  saveLocalSettings();
   var c = document.getElementById('player-btns'); c.innerHTML = '';
   var mp = maxPlayers();
   var max = mp - NUM_AIS;
@@ -1872,10 +2105,12 @@ function buildAIButtons() {
     })(i);
     c.appendChild(b);
   }
-  renderMixUI('mix-ai', NUM_AIS, cancelLocalGameForSettings);
+  renderMixUI('mix-ai', NUM_AIS, function() { cancelLocalGameForSettings(); setTimeout(saveLocalSettings, 0); });
+  saveLocalSettings();
 }
 
 function buildSizeButtons() {
+  saveLocalSettings();
   var c = document.getElementById('size-btns');
   c.innerHTML = '';
   for (var i = 0; i < SIZES.length; i++) {
@@ -1898,6 +2133,7 @@ function initBoard() {
   }
   placed = []; alive = []; elimOrder = []; elimInfo = {}; killCounts = []; lpwAnnounced = false;
   roundNum = 0; moveNum = 0;
+  undoStack = []; lastMoveCell = null; bestChain = { n: 0, p: -1 }; moveExplosions = 0;
   for (var i = 0; i < NUM_PLAYERS; i++) { placed.push(false); alive.push(true); killCounts.push(0); }
   animating = false;
   gameGeneration++;
@@ -2039,6 +2275,8 @@ function updateForfeitBtn() {
   else if (gameMode === 'online') show = !isSpectator && mySlot >= 0 && !!alive[mySlot];
   else { show = false; for (var h = 0; h < NUM_PLAYERS; h++) if (!isAIPlayer[h] && alive[h]) show = true; }
   fb.style.display = show ? '' : 'none';
+  var ub = $('undo-btn');
+  if (ub) ub.style.display = (gameMode === 'local' && gameStarted && !playgroundMode && undoStack.length && !gameIsOver()) ? '' : 'none';
 }
 
 // ======== COLOUR PICKER ========
@@ -2652,6 +2890,11 @@ function makeDot() {
 function buildDots(count) {
   var container = document.createElement('div');
   container.className = 'dots-container';
+  if (PREFS.dots === 'numbers') {
+    container.className = 'dots-container dots-num';
+    container.textContent = count;
+    return container;
+  }
   if (count === 1) {
     var row = document.createElement('div'); row.className = 'dots-row';
     row.appendChild(makeDot()); container.appendChild(row);
@@ -2717,9 +2960,12 @@ function updateCell(r, c) {
     if (owner >= 0) {
       var allDots = dc.querySelectorAll('.dot');
       for (var d = 0; d < allDots.length; d++) allDots[d].style.background = PC(owner).dotCol;
+      dc.style.color = PC(owner).dotCol;
     }
     el.appendChild(dc);
   }
+  if (PREFS.lastMove && lastMoveCell && lastMoveCell.r === r && lastMoveCell.c === c && !playgroundMode) el.classList.add('last-move');
+  if (PREFS.critical && owner >= 0 && dots === 3 && placed && allPlaced()) el.classList.add('critical');
 }
 
 function getCellCenter(r, c) {
@@ -2750,7 +2996,7 @@ function animateExplosion(fr, fc, tr, tc, dotCol) {
       dot.style.transform = 'translate(' + dx + 'px, ' + dy + 'px) scale(0.7)';
     });
   });
-  setTimeout(function() { dot.remove(); }, 300);
+  setTimeout(function() { dot.remove(); }, Math.round(300 * speedMul()));
 }
 
 function handleClick(r, c) {
@@ -2843,6 +3089,7 @@ function doMove(r, c) {
   if (!placed[turn]) {
     if (cell.owner >= 0) return;
     if (isBlockedByRadius(r, c)) return;
+    pushUndo(); markLastMove(r, c);
     cell.owner = turn; cell.dots = 3; placed[turn] = true;
     updateCell(r, c); updateCounts();
     if (allPlaced()) { clearBlockedSquares(); if (!playgroundMode) bumpOpeningThrees(); }
@@ -2854,6 +3101,7 @@ function doMove(r, c) {
     return;
   }
   if (cell.owner !== turn) return;
+  pushUndo(); markLastMove(r, c);
   cell.dots++;
   updateCell(r, c);
   processExplosions(function() {
@@ -2926,7 +3174,7 @@ function advanceTurn() {
   }
   renderPlayerBar();
   updateUI();
-  if (isAI(turn) && alive[turn]) scheduleLocalAI(SIZE >= 20 ? 80 : 350);
+  if (isAI(turn) && alive[turn]) scheduleLocalAI(Math.round((SIZE >= 20 ? 80 : 350) * speedMul()));
 }
 
 function aiMove() {
@@ -2953,6 +3201,9 @@ function processExplosions(done, _depth) {
       if (board[r][c].dots >= 4) toExplode.push([r, c]);
   if (toExplode.length === 0) { updateCounts(); done(); return; }
   animating = true;
+  moveExplosions += toExplode.length;
+  if (moveExplosions > bestChain.n && !playgroundMode) bestChain = { n: moveExplosions, p: turn };
+  playSound('pop', _depth);
   for (var i = 0; i < toExplode.length; i++) {
     var r = toExplode[i][0], c = toExplode[i][1];
     var owner = board[r][c].owner;
@@ -2971,7 +3222,7 @@ function processExplosions(done, _depth) {
     }
   }
   updateAllCells(); updateCounts();
-  var delay = SIZE >= 20 ? 150 : 300;
+  var delay = Math.round((SIZE >= 20 ? 150 : 300) * speedMul());
   var gen = gameGeneration;
   setTimeout(function() {
     if (gen !== gameGeneration) return; // stale callback from old game
@@ -3063,7 +3314,8 @@ function showWin(p) {
     lb += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0;"><span style="font-weight:700;min-width:20px;">' + medal + '</span><span style="width:8px;height:8px;border-radius:50%;background:'+PC(pi).dot+';display:inline-block;"></span> ' + escHtml(PN(pi)) + (detail ? '<span style="font-size:10px;opacity:0.5;margin-left:auto;">' + detail + '</span>' : '') + '</div>';
   }
   lb += '</div>';
-  sub.innerHTML = lb;
+  sub.innerHTML = lb + gameStatsHtml();
+  playSound('win');
   var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
   var oldWL = $('win-waitlist'); if (oldWL) oldWL.remove();
   var paBtn = document.getElementById('play-again-btn');
@@ -3181,7 +3433,7 @@ function showPlayground() {
     for (var c = 0; c < pgSize; c++) {
       var cell = document.createElement('div');
       cell.id = 'pg-' + r + '-' + c;
-      cell.style.cssText = 'width:' + cs + 'px;height:' + cs + 'px;border-radius:8px;background:#f0dcc8;box-shadow:0 2px 0 #e4ccb4;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background 0.2s;';
+      cell.style.cssText = 'width:' + cs + 'px;height:' + cs + 'px;border-radius:var(--cell-radius, 10px);background:var(--cell-bg);box-shadow:0 2px 0 var(--cell-border);cursor:pointer;display:flex;align-items:center;justify-content:center;transition:background 0.2s;';
       (function(rr, cc) {
         cell.addEventListener('click', function() { pgClick(rr, cc); });
       })(r, c);
@@ -3219,8 +3471,8 @@ function pgUpdateCell(r, c) {
   var el = document.getElementById('pg-' + r + '-' + c);
   if (!el) return;
   var owner = pgBoard[r][c].owner, dots = pgBoard[r][c].dots;
-  el.style.background = '#f0dcc8';
-  el.style.boxShadow = '0 2px 0 #e4ccb4';
+  el.style.background = 'var(--cell-bg)';
+  el.style.boxShadow = '0 2px 0 var(--cell-border)';
   el.title = '';
   if (owner >= 0 && dots > 0) {
     el.style.background = COLORS[0].dot;
@@ -3402,6 +3654,7 @@ function showDeath(playerIdx) {
   var title = document.getElementById('death-title');
   var sub = document.getElementById('death-sub');
   title.textContent = PN(playerIdx) + ' eliminated!';
+  playSound('out');
   title.style.color = PC(playerIdx).dot;
   if (gameMode === 'online' && playerIdx === mySlot) {
     sub.textContent = 'All your squares were captured';
@@ -3491,6 +3744,25 @@ function playAgain() {
     skipColourPicker = true;
     resetGame();
   }
+}
+
+// Link that opens the game straight into this room (?room=CODE)
+function copyInviteLink() {
+  var url = location.href.split('?')[0].split('#')[0] + '?room=' + encodeURIComponent(roomCode || '');
+  var done = function() { var b = $('copy-link-btn'); if (b) { b.textContent = '\u2713 Link copied!'; setTimeout(function() { b.textContent = '\ud83d\udd17 Copy invite link'; }, 1500); } };
+  if (navigator.clipboard) navigator.clipboard.writeText(url).then(done, function() { prompt('Copy this link:', url); });
+  else prompt('Copy this link:', url);
+}
+function openInviteFromUrl() {
+  var code;
+  try { code = new URLSearchParams(location.search).get('room'); } catch (e) {}
+  if (!code) return;
+  code = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
+  try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {}
+  if (!code) return;
+  goOnlinePanel('ol-join');
+  var inp = $('ol-join-code'); if (inp) inp.value = code;
+  if (myUsername) olJoinRoom();
 }
 
 function copyCode() {
@@ -4206,6 +4478,7 @@ function olExecuteMove(r, c, cb) {
   if (!placed[turn]) {
     if (cell.owner >= 0) { if (cb) cb(); return; }
     if (isBlockedByRadius(r, c)) { if (cb) cb(); return; }
+    markLastMove(r, c);
     cell.owner = turn; cell.dots = 3; placed[turn] = true;
     updateCell(r, c); updateCounts();
     if (allPlaced()) { clearBlockedSquares(); if (!playgroundMode) bumpOpeningThrees(); }
@@ -4216,6 +4489,7 @@ function olExecuteMove(r, c, cb) {
     });
   } else {
     if (cell.owner !== turn) { if (cb) cb(); return; }
+    markLastMove(r, c);
     cell.dots++;
     updateCell(r, c);
     processExplosions(function() {
@@ -4327,7 +4601,8 @@ function olShowWin(p) {
     lb += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0;"><span style="font-weight:700;min-width:20px;">' + medal + '</span><span style="width:8px;height:8px;border-radius:50%;background:'+PC(pi).dot+';display:inline-block;"></span> ' + escHtml(PN(pi)) + (detail ? '<span style="font-size:10px;opacity:0.5;margin-left:auto;">' + detail + '</span>' : '') + '</div>';
   }
   lb += '</div>';
-  sub.innerHTML = lb;
+  sub.innerHTML = lb + gameStatsHtml();
+  playSound('win');
   // Remove old host settings
   var oldS = document.querySelector('.win-host-settings'); if (oldS) oldS.remove();
   setDisplay('change-setup-btn', 'none');
@@ -6039,6 +6314,9 @@ function prefillNames() {
 
 // Defer initialization until DOM is ready
 window.addEventListener('DOMContentLoaded', function() {
+  try { applyPrefs(); } catch(e) {}
+  try { loadLocalSettings(); } catch(e) {}
+  setTimeout(function() { try { openInviteFromUrl(); } catch(e) {} }, 300);
   try { initUsername(); } catch(e) {}
   try { prefillNames(); } catch(e) {}
   try { initChat(); } catch(e) {}
@@ -6269,6 +6547,7 @@ function loadMainPublicRooms() {
     <div class="ol-code" id="ol-lob-code"></div>
     <div style="margin-top:0.3rem;">
       <button class="mbtn secondary" onclick="copyCode()" id="copy-btn" style="font-size:12px;padding:6px 16px;">📋 Copy code</button>
+      <button class="mbtn secondary" onclick="copyInviteLink()" id="copy-link-btn" style="font-size:12px;padding:6px 16px;">🔗 Copy invite link</button>
     </div>
     <div class="ol-info">Share this code with friends</div>
     <div class="ol-players" id="ol-lob-list"></div>
@@ -6311,11 +6590,22 @@ function loadMainPublicRooms() {
   </div>
 </div>
 
+<div class="ol-panel" id="settings-panel" style="display:none;" onclick="if(event.target===this)closeSettings()">
+  <div class="ol-card" style="max-width:460px;text-align:left;">
+    <h2 style="text-align:center;">Settings</h2>
+    <div id="settings-body"></div>
+    <div style="text-align:center;margin-top:0.8rem;">
+      <button class="mbtn primary" onclick="closeSettings()">Done</button>
+    </div>
+  </div>
+</div>
+
 <!-- USERNAME BAR -->
 <div class="username-bar" id="username-bar">
   <span class="uname-display" id="uname-display"></span>
   <input type="text" id="uname-input" placeholder="Enter username" maxlength="16">
   <button class="set-btn" id="uname-btn" onclick="toggleUsernameEdit()">Set username</button>
+  <button class="set-btn" id="settings-btn" onclick="openSettings()" title="Display settings (S)" aria-label="Settings">⚙️</button>
   <button class="set-btn" id="email-signin-btn" onclick="toggleEmailForm()" style="background:rgba(255,255,255,0.35);" title="Optional: protect your username with an email account">✉️<span class="ub-long"> Email account</span></button>
   <button class="set-btn" id="google-signout-btn" onclick="signOutGoogle()" style="display:none;background:rgba(255,255,255,0.2);">Sign out</button>
   <div id="email-form" style="display:none;position:absolute;top:100%;right:0;margin-top:6px;background:var(--ui-bg);color:var(--text-dark);border-radius:12px;padding:12px;box-shadow:0 8px 24px rgba(0,0,0,0.25);width:220px;">
