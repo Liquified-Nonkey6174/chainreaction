@@ -692,6 +692,29 @@
   .wb-seg { display: flex; align-items: center; justify-content: center; font-size: 10.5px; font-weight: 800; min-width: 0; overflow: hidden; white-space: nowrap;
             transition: flex-basis 0.5s ease; box-shadow: inset -1px 0 0 rgba(255,255,255,0.35); text-shadow: 0 1px 1px rgba(0,0,0,0.2); }
   .player-tag .win-pct { font-size: 9px; font-weight: 800; opacity: 0.75; }
+
+  /* tutorial */
+  .tut-wrap { display: flex; flex-direction: column; align-items: center; gap: 14px; margin-top: 0.4rem; }
+  .tut-coach { background: var(--ui-bg); color: var(--text-dark); border-radius: 20px; padding: 1rem 1.3rem; max-width: 460px; width: 100%;
+               box-shadow: var(--card-shadow); border: 1px solid rgba(255,255,255,0.6); }
+  .tut-title { font-size: 1.05rem; font-weight: 800; margin: 0.35rem 0 0.25rem; }
+  .tut-text { font-size: 13.5px; line-height: 1.55; }
+  .tut-done { margin-top: 0.55rem; font-size: 13px; line-height: 1.5; background: #eef8ee; color: #2c6a35; border-radius: 12px; padding: 8px 10px; }
+  .tut-btns { display: flex; gap: 6px; justify-content: flex-end; margin-top: 0.7rem; flex-wrap: wrap; }
+  .tut-btns .mbtn { margin: 0; }
+  .tut-pips { display: flex; gap: 5px; }
+  .tut-pip { width: 7px; height: 7px; border-radius: 50%; background: #e6dbd4; }
+  .tut-pip.past { background: #d9a993; }
+  .tut-pip.on { background: var(--bg); width: 18px; border-radius: 4px; }
+  .cell.tut-glow { box-shadow: 0 0 0 3px #fff, 0 0 18px 4px rgba(255,240,150,0.95) !important; animation: tut-pulse 1.1s ease-in-out infinite; z-index: 2; }
+  .cell.tut-glow-soft { animation: tut-soft 1.6s ease-in-out infinite; }
+  @keyframes tut-pulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+  @keyframes tut-soft { 0%,100% { filter: brightness(1); } 50% { filter: brightness(1.12); } }
+  .cell.tut-shake { animation: tut-shake 0.3s; }
+  @keyframes tut-shake { 0%,100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+  .tut-hint { display: inline-block; margin: 8px auto 0; padding: 6px 14px; border-radius: 14px; background: rgba(255,255,255,0.22); border: 1px solid rgba(255,255,255,0.35);
+              font-size: 12.5px; font-weight: 700; cursor: pointer; animation: tut-soft 2s ease-in-out infinite; }
+  #main-menu .tut-hint { display: table; }
 </style>
 </head>
 <body>
@@ -707,8 +730,10 @@
     <button class="main-btn btn-online" onclick="goOnlinePanel('ol-create')">Create Room</button>
     <button class="main-btn btn-online" onclick="goOnlinePanel('ol-join')" style="background:#4db6ac;">Join Room</button>
   </div>
-  <button class="help-link" onclick="showOLPanel('ol-help')">How to play</button>
+  <button class="help-link" onclick="showTutorial()">🎓 Tutorial</button>
+  <button class="help-link" onclick="showOLPanel('ol-help')" style="margin-left:12px;">Rules</button>
   <button class="help-link" onclick="openStats()" style="margin-left:12px;">📊 Stats</button>
+  <div id="tut-hint" class="tut-hint" style="display:none;" onclick="showTutorial()">New here? Try the 2-minute tutorial →</div>
   <div class="demo-wrap">
     <div class="demo-grid" id="demo-grid" style="grid-template-columns:repeat(5,44px);"></div>
   </div>
@@ -786,6 +811,15 @@
 </div> <!-- close local-screen -->
 
 <!-- PLAYGROUND SCREEN -->
+<div id="tutorial-screen" style="display:none;">
+<button class="btn" onclick="goMainMenu()" style="position:fixed;top:12px;left:12px;z-index:40;padding:7px 14px;font-size:12px;">← Menu</button>
+<h1 style="text-align:center;font-size:2.2rem;">How to play</h1>
+<div class="tut-wrap">
+  <div class="tut-coach" id="tut-coach"></div>
+  <div class="grid-wrap"><div class="grid" id="tut-grid" style="position:relative;"></div></div>
+</div>
+</div>
+
 <div id="playground-screen" style="display:none;">
 <button class="btn" onclick="menuPress()" style="position:fixed;top:12px;left:12px;z-index:40;padding:7px 14px;font-size:12px;">← Menu</button>
 <h1 style="text-align:center;font-family:'Georgia','Times New Roman',serif;font-size:2.2rem;font-weight:900;text-shadow:0 2px 8px rgba(0,0,0,0.2);letter-spacing:-0.02em;">Playground</h1>
@@ -4034,6 +4068,7 @@ function goMainMenu() {
   var ls = document.getElementById('local-screen'); if (ls) ls.style.display = 'none';
   setDisplay('local-settings', '');
   var pg = document.getElementById('playground-screen'); if (pg) pg.style.display = 'none';
+  setDisplay('tutorial-screen', 'none'); if (typeof TUT !== 'undefined') TUT.gen++;
   var mm = document.getElementById('main-menu'); if (mm) mm.style.display = '';
   var ov = document.getElementById('overlay'); if (ov) ov.style.display = 'none';
   var dp = document.getElementById('death-panel'); if (dp) dp.style.display = 'none';
@@ -4065,6 +4100,209 @@ for (var i = 0; i < COLORS.length; i++) wins.push(0);
 defaultColorMap();
 // Start at main menu — don't auto-init game
 var ls = document.getElementById('local-screen'); if (ls) ls.style.display = 'none';
+
+// ======== INTERACTIVE TUTORIAL ========
+// Its own little 5x5 board (separate from the real game's state) that follows the game's
+// rules exactly: a square with 4+ dots explodes, sending one dot to each neighbour that
+// exists and keeping the rest; dots landing on a square take it over.
+var TUT = { step: 0, board: null, busy: false, done: false, gen: 0, moves: 0 };
+var TUT_SIZE = 5;
+function tutCol(o) { return COLORS[COLORS.findIndex(function(c) { return c.name === (o === 0 ? 'Coral Red' : 'Cobalt'); })]; }
+
+// Board from rows like '. r3 b2 . .' (r = you, b = the opponent, number = dots)
+function tutBoard(rows) {
+  var b = [];
+  for (var r = 0; r < TUT_SIZE; r++) {
+    b.push([]);
+    var toks = (rows && rows[r] ? rows[r] : '. . . . .').trim().split(/\s+/);
+    for (var c = 0; c < TUT_SIZE; c++) {
+      var t = toks[c] || '.';
+      b[r].push(t === '.' ? { owner: -1, dots: 0 } : { owner: t[0] === 'r' ? 0 : 1, dots: parseInt(t.slice(1), 10) || 1 });
+    }
+  }
+  return b;
+}
+function tutCount(o) { var n = 0; TUT.board.forEach(function(row) { row.forEach(function(x) { if (x.owner === o) n++; }); }); return n; }
+function tutTooClose(r, c) {
+  for (var dr = -2; dr <= 2; dr++) for (var dc = -2; dc <= 2; dc++) {
+    if (!dr && !dc) continue;
+    var card = (dr === 0 || dc === 0);
+    if (card ? Math.abs(dr) + Math.abs(dc) > 2 : (Math.abs(dr) > 1 || Math.abs(dc) > 1)) continue;
+    var nr = r + dr, nc = c + dc;
+    if (nr >= 0 && nr < TUT_SIZE && nc >= 0 && nc < TUT_SIZE && TUT.board[nr][nc].owner >= 0) return true;
+  }
+  return false;
+}
+
+// Each step: setup (board rows), the text, which squares glow, what's allowed, and when it's done.
+var TUT_STEPS = [
+  { title: 'Welcome!', text: 'Chain Reaction is a game of growing squares and big explosions. You\'re <b style="color:#e05048">red</b>, your opponent is <b style="color:#4466cc">blue</b>. Let\'s learn by playing — it takes about two minutes.', info: true },
+  { title: 'Claim your first square', text: 'Click <b>any empty square</b> to claim it. Your first square starts with <b>3 dots</b>.',
+    rows: null, allow: function(r, c, x) { return x.owner < 0; }, place: true,
+    after: function() {
+      // the opponent places as far away as the spacing rule allows
+      var best = null, bd = -1, me = null;
+      TUT.board.forEach(function(row, r) { row.forEach(function(x, c) { if (x.owner === 0) me = [r, c]; }); });
+      for (var r = 0; r < TUT_SIZE; r++) for (var c = 0; c < TUT_SIZE; c++) {
+        if (TUT.board[r][c].owner >= 0 || tutTooClose(r, c)) continue;
+        var d = Math.abs(r - me[0]) + Math.abs(c - me[1]);
+        if (d > bd) { bd = d; best = [r, c]; }
+      }
+      if (best) { TUT.board[best[0]][best[1]] = { owner: 1, dots: 3 }; tutRender(); }
+      return 'Blue claimed a square too. First squares can\'t be close together: not within <b>2 squares in a straight line</b>, and not touching diagonally. (In a real game the squares too close to someone light up as blocked.)';
+    } },
+  { title: 'Add dots', text: 'On your turn, click one of <b>your own</b> squares to add a dot. Click your square until it has <b>3 dots</b>.',
+    rows: ['. . . . .', '. . . . .', '. . r1 . .', '. . . . .', '. . . . b1'], glow: [[2, 2]],
+    allow: function(r, c, x) { return x.owner === 0; },
+    check: function() { return TUT.board[2][2].dots >= 3; },
+    after: function() { return 'You can only ever click your own squares — never empty ones (after the first move) or someone else\'s.'; } },
+  { title: 'Explosions', text: 'A square that reaches <b>4 dots explodes</b>: it sends one dot to each neighbour (up, down, left, right). Click your 3 to make it 4!',
+    rows: ['. . . . .', '. . . . .', '. . r3 . .', '. . . . .', '. . . . b1'], glow: [[2, 2]],
+    allow: function(r, c, x) { return r === 2 && c === 2; },
+    after: function() { return 'Boom — four new squares, one dot each, all yours.'; } },
+  { title: 'Edges and corners', text: 'Squares on the edge have fewer neighbours. A <b>corner</b> only has 2, so it sends 2 dots and <b>keeps the rest</b>. Explode the corner.',
+    rows: ['b1 . . . .', '. . . . .', '. . . . .', '. . . . .', '. . . . r3'], glow: [[4, 4]],
+    allow: function(r, c, x) { return r === 4 && c === 4; },
+    after: function() { return 'The corner sent 2 dots out and kept 2. Nothing ever falls off the board.'; } },
+  { title: 'Capturing', text: 'When your dot lands on an opponent\'s square, <b>you take it over — with all its dots</b>. Explode next to blue\'s square.',
+    rows: ['. . . . b1', '. . . . .', '. . r3 b2 .', '. . . . .', '. . . . .'], glow: [[2, 2]],
+    allow: function(r, c, x) { return r === 2 && c === 2; },
+    after: function() { return 'Blue\'s 2 got your dot and became <b>your</b> 3.'; } },
+  { title: 'Chain reactions', text: 'If a square you capture (or one of yours) reaches 4, <b>it explodes too</b> — and so on. Set off the chain!',
+    rows: ['. . . . b1', '. b1 b2 . .', 'r1 r3 r3 b2 .', '. . b2 . .', '. . . . b1'], glow: [[2, 1]],
+    allow: function(r, c, x) { return x.owner === 0 && x.dots === 3; },
+    after: function() { return 'One click, a whole cascade. Clusters of 3s are powerful — and dangerous.'; } },
+  { title: 'Who explodes first wins', text: 'Your 3 is <b>next to blue\'s 3</b>. Whoever explodes first takes the other — and on blue\'s turn it\'ll be blue. Strike first!',
+    rows: ['. . . . .', '. . b2 . .', 'r2 r3 b3 b1 .', '. . b2 . .', '. . . . .'], glow: [[2, 1]],
+    allow: function(r, c, x) { return x.owner === 0; },
+    after: function() {
+      if (tutCount(1) === 0) return 'Blue has no squares left — <b>eliminated</b>! Lose all your squares and you\'re out. <b>The last player standing wins.</b>';
+      return 'Not quite — that one didn\'t knock blue out. Press Back to try again.';
+    } },
+  { title: 'You\'re ready!', text: 'Tips: keep 3s away from enemy 3s unless you can explode first, corners fill fastest, and a big cluster of 3s can win the game in one move.<br><br>There\'s more in the game: online rooms, tournaments, Last Place Wins mode, stats, and themes in ⚙️ Settings.', info: true, last: true }
+];
+
+function showTutorial() {
+  setDisplay('main-menu', 'none'); setDisplay('local-screen', 'none'); setDisplay('playground-screen', 'none');
+  setDisplay('ol-help', 'none');
+  setDisplay('tutorial-screen', '');
+  try { localStorage.setItem('cr-tutorial-seen', '1'); } catch (e) {}
+  var hint = $('tut-hint'); if (hint) hint.style.display = 'none';
+  tutGo(0);
+}
+function tutGo(i) {
+  TUT.gen++;
+  TUT.step = Math.max(0, Math.min(TUT_STEPS.length - 1, i));
+  var st = TUT_STEPS[TUT.step];
+  TUT.board = tutBoard(st.rows);
+  if (st.info) TUT.board = tutBoard(TUT.step === 0 ? ['. . . . .', '. r2 . . .', '. . . . .', '. . . b3 .', '. . . . .'] : ['r3 r2 . b1 .', 'r2 r3 . . .', '. . . . .', '. . . b2 b3', '. . . b3 b2']);
+  TUT.busy = false; TUT.done = !!st.info; TUT.moves = 0;
+  tutRender(); tutCoach();
+}
+function tutCoach(doneText) {
+  var st = TUT_STEPS[TUT.step];
+  var c = $('tut-coach'); if (!c) return;
+  var dots = TUT_STEPS.map(function(_, i) { return '<span class="tut-pip' + (i === TUT.step ? ' on' : i < TUT.step ? ' past' : '') + '"></span>'; }).join('');
+  var btns = '';
+  if (TUT.step > 0) btns += '<button class="mbtn secondary" onclick="tutGo(TUT.step - 1)">Back</button>';
+  if (st.last) btns += '<button class="mbtn primary" onclick="tutPlay()">Play vs AI</button><button class="mbtn secondary" onclick="goMainMenu()">Menu</button>';
+  else if (TUT.done) btns += '<button class="mbtn primary" onclick="tutGo(TUT.step + 1)">Next</button>';
+  else btns += '<button class="mbtn secondary" onclick="tutGo(TUT.step + 1)" title="Skip this step">Skip</button>';
+  c.innerHTML = '<div class="tut-pips">' + dots + '</div><div class="tut-title">' + st.title + '</div><div class="tut-text">' + st.text + '</div>' +
+    (doneText ? '<div class="tut-done">✓ ' + doneText + '</div>' : '') + '<div class="tut-btns">' + btns + '</div>';
+}
+function tutRender() {
+  var g = $('tut-grid'); if (!g) return;
+  var sz = cellSizeFor(TUT_SIZE);
+  document.documentElement.style.setProperty('--dot-size', sz.ds + 'px');
+  g.style.gridTemplateColumns = 'repeat(' + TUT_SIZE + ', ' + sz.cs + 'px)';
+  g.style.gap = sz.g + 'px';
+  var st = TUT_STEPS[TUT.step];
+  if (!g.children.length) {
+    for (var r = 0; r < TUT_SIZE; r++) for (var c = 0; c < TUT_SIZE; c++) {
+      var el = document.createElement('div'); el.className = 'cell'; el.id = 'tut-' + r + '-' + c;
+      (function(rr, cc) { el.onclick = function() { tutClick(rr, cc); }; })(r, c);
+      g.appendChild(el);
+    }
+  }
+  for (var r2 = 0; r2 < TUT_SIZE; r2++) for (var c2 = 0; c2 < TUT_SIZE; c2++) {
+    var e = $('tut-' + r2 + '-' + c2), x = TUT.board[r2][c2];
+    e.style.width = e.style.height = sz.cs + 'px';
+    e.className = 'cell';
+    e.style.backgroundColor = ''; e.style.boxShadow = '';
+    e.innerHTML = '';
+    if (x.owner >= 0 && x.dots > 0) {
+      var col = tutCol(x.owner);
+      e.style.backgroundColor = col.dot; e.style.boxShadow = '0 2px 0 ' + col.shadow;
+      var dc = buildDots(x.dots); dc.style.color = col.dotCol;
+      dc.querySelectorAll('.dot').forEach(function(d) { d.style.background = col.dotCol; });
+      e.appendChild(dc);
+    }
+    var glow = !TUT.done && !TUT.busy && (st.glow ? st.glow.some(function(p) { return p[0] === r2 && p[1] === c2; }) : (st.place && x.owner < 0));
+    if (glow) e.classList.add(st.place ? 'tut-glow-soft' : 'tut-glow');
+  }
+}
+function tutClick(r, c) {
+  var st = TUT_STEPS[TUT.step];
+  if (TUT.busy || TUT.done || st.info) return;
+  var x = TUT.board[r][c];
+  if (!st.allow(r, c, x)) {
+    var el = $('tut-' + r + '-' + c); if (el) { el.classList.remove('tut-shake'); void el.offsetWidth; el.classList.add('tut-shake'); }
+    return;
+  }
+  if (st.place) { x.owner = 0; x.dots = 3; }
+  else x.dots++;
+  playSound('place');
+  TUT.moves++;
+  TUT.busy = true; tutRender();
+  tutExplode(TUT.gen, function() {
+    TUT.busy = false;
+    if (st.check && !st.check()) { tutRender(); return; }
+    TUT.done = true;
+    var msg = st.after ? st.after() : '';
+    tutRender(); tutCoach(msg);
+  });
+}
+function tutExplode(gen, done, depth) {
+  depth = (depth || 0) + 1;
+  var boom = [];
+  for (var r = 0; r < TUT_SIZE; r++) for (var c = 0; c < TUT_SIZE; c++) if (TUT.board[r][c].dots >= 4) boom.push([r, c]);
+  if (!boom.length || depth > 100) { done(); return; }
+  playSound('pop', depth);
+  var g = $('tut-grid');
+  boom.forEach(function(p) {
+    var r = p[0], c = p[1], o = TUT.board[r][c].owner;
+    var nb = [[r - 1, c], [r + 1, c], [r, c - 1], [r, c + 1]].filter(function(q) { return q[0] >= 0 && q[0] < TUT_SIZE && q[1] >= 0 && q[1] < TUT_SIZE; });
+    TUT.board[r][c].dots -= nb.length;
+    if (TUT.board[r][c].dots <= 0) TUT.board[r][c] = { owner: -1, dots: 0 };
+    nb.forEach(function(q) {
+      tutFly(g, r, c, q[0], q[1], tutCol(o).dotCol);
+      TUT.board[q[0]][q[1]].owner = o; TUT.board[q[0]][q[1]].dots++;
+    });
+  });
+  tutRender();
+  setTimeout(function() { if (gen === TUT.gen) tutExplode(gen, done, depth); }, Math.round(420 * speedMul()));
+}
+function tutFly(grid, fr, fc, tr, tc, col) {
+  var a = $('tut-' + fr + '-' + fc), b = $('tut-' + tr + '-' + tc); if (!a || !b || !grid) return;
+  var gR = grid.getBoundingClientRect(), aR = a.getBoundingClientRect(), bR = b.getBoundingClientRect();
+  var ds = cellSizeFor(TUT_SIZE).ds;
+  var d = document.createElement('div'); d.className = 'flying-dot'; d.style.background = col;
+  var fx = aR.left + aR.width / 2 - gR.left, fy = aR.top + aR.height / 2 - gR.top;
+  d.style.left = (fx - ds / 2) + 'px'; d.style.top = (fy - ds / 2) + 'px';
+  grid.appendChild(d);
+  requestAnimationFrame(function() { requestAnimationFrame(function() {
+    d.style.transform = 'translate(' + (bR.left + bR.width / 2 - gR.left - fx) + 'px,' + (bR.top + bR.height / 2 - gR.top - fy) + 'px) scale(0.7)';
+  }); });
+  setTimeout(function() { d.remove(); }, Math.round(300 * speedMul()));
+}
+// Finish: straight into a 1-vs-1 against an AI
+function tutPlay() {
+  setDisplay('tutorial-screen', 'none');
+  NUM_HUMANS = 1; NUM_AIS = 1; NUM_PLAYERS = 2; SIZE = 5;
+  showLocalScreen();
+  resetGame();
+}
 
 // ======== DEATH SCREEN ========
 function showDeath(playerIdx) {
@@ -6737,6 +6975,7 @@ function prefillNames() {
 // Defer initialization until DOM is ready
 window.addEventListener('DOMContentLoaded', function() {
   try { applyPrefs(); } catch(e) {}
+  try { if (!localStorage.getItem('cr-tutorial-seen')) setDisplay('tut-hint', ''); } catch(e) {}
   try { loadLocalSettings(); } catch(e) {}
   setTimeout(function() { try { openInviteFromUrl(); } catch(e) {} }, 300);
   try { initUsername(); } catch(e) {}
@@ -6997,6 +7236,7 @@ function loadMainPublicRooms() {
     </div>
     <div style="text-align:center;">
       <button class="mbtn primary" onclick="hideOLPanels()">Got it</button>
+      <button class="mbtn secondary" onclick="hideOLPanels();showTutorial()">🎓 Interactive tutorial</button>
     </div>
   </div>
 </div>
