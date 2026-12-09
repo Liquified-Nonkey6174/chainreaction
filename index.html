@@ -574,6 +574,7 @@
         <div class="win-title" id="win-title"></div>
         <div class="win-sub">All opponents eliminated</div>
         <button class="btn" id="play-again-btn" onclick="playAgain()">Play again</button>
+        <button class="btn" id="change-setup-btn" onclick="changeLocalSetup()" style="display:none;background:#eee;color:var(--text-dark);">Change players</button>
       </div>
     </div>
   </div>
@@ -1916,16 +1917,96 @@ function updateForfeitBtn() {
 }
 
 // ======== COLOUR PICKER ========
+// Last local setup (human names + colours) is remembered, so reopening the setup
+// screen or coming back later doesn't mean retyping everyone.
+var LOCAL_SETUP_KEY = 'cr-local-setup';
+function loadLocalSetup() {
+  try { return JSON.parse(localStorage.getItem(LOCAL_SETUP_KEY)) || {}; } catch (e) { return {}; }
+}
+function saveLocalSetup() {
+  try {
+    localStorage.setItem(LOCAL_SETUP_KEY, JSON.stringify({
+      names: playerNames.slice(0, NUM_HUMANS), colors: colorMap.slice(0, NUM_HUMANS)
+    }));
+  } catch (e) {}
+}
+
 function showColourPicker() {
-  playerNames = [];
-  isAIPlayer = [];
+  var saved = loadLocalSetup();
+  var used = {};
+  playerNames = []; isAIPlayer = []; colorMap = [];
   for (var i = 0; i < NUM_PLAYERS; i++) {
-    if (i >= NUM_HUMANS) { playerNames.push('AI'); isAIPlayer.push(true); }
-    else { playerNames.push('Player ' + (i + 1)); isAIPlayer.push(false); }
+    if (i >= NUM_HUMANS) { playerNames.push('AI'); isAIPlayer.push(true); colorMap.push(-1); continue; }
+    playerNames.push((saved.names && saved.names[i]) || ('Player ' + (i + 1)));
+    isAIPlayer.push(false);
+    var col = saved.colors ? saved.colors[i] : -1;
+    if (typeof col === 'number' && col >= 0 && col < COLORS.length && !used[col]) used[col] = true;
+    else col = -1;
+    colorMap.push(col);
   }
-  for (var i = 0; i < NUM_PLAYERS; i++) colorMap[i] = -1;
+  cpOpenPlayer = -1;
   setDisplay('cp-panel', '');
   renderColourPicker();
+}
+
+// ---- Add / remove players right on the setup screen ----
+function cpDefaultName() {
+  for (var k = 1; ; k++) if (playerNames.slice(0, NUM_HUMANS).indexOf('Player ' + k) < 0) return 'Player ' + k;
+}
+function cpChanged() {
+  // keep the settings rows above the board in step with the setup screen
+  cancelLocalGameForSettings();
+  buildPlayerButtons(); buildAIButtons(); buildSizeButtons();
+  saveLocalSetup();
+  renderColourPicker();
+}
+function cpAddHuman() {
+  if (NUM_PLAYERS >= maxPlayers()) {
+    if (NUM_AIS === 0) return;
+    // board is full: a new person takes an AI's place
+    playerNames.pop(); colorMap.pop(); isAIPlayer.pop(); NUM_AIS--; NUM_PLAYERS--;
+  }
+  playerNames.splice(NUM_HUMANS, 0, cpDefaultName());
+  colorMap.splice(NUM_HUMANS, 0, -1);
+  isAIPlayer.splice(NUM_HUMANS, 0, false);
+  NUM_HUMANS++; NUM_PLAYERS++;
+  cpOpenPlayer = NUM_HUMANS - 1;
+  cpChanged();
+  var inputs = document.querySelectorAll('#cp-players .cp-name');
+  if (inputs.length) { var last = inputs[inputs.length - 1]; last.focus(); last.select(); }
+}
+function cpRemoveHuman(idx) {
+  if (NUM_HUMANS <= 0) return;
+  playerNames.splice(idx, 1); colorMap.splice(idx, 1); isAIPlayer.splice(idx, 1);
+  NUM_HUMANS--; NUM_PLAYERS--;
+  cpOpenPlayer = -1;
+  if (NUM_PLAYERS < 2) { playerNames.push('AI'); colorMap.push(-1); isAIPlayer.push(true); NUM_AIS++; NUM_PLAYERS++; }
+  cpChanged();
+}
+function cpSetAIs(n) {
+  n = Math.max(Math.max(0, 2 - NUM_HUMANS), Math.min(maxPlayers() - NUM_HUMANS, n));
+  while (NUM_AIS < n) { playerNames.push('AI'); colorMap.push(-1); isAIPlayer.push(true); NUM_AIS++; NUM_PLAYERS++; }
+  while (NUM_AIS > n) { playerNames.pop(); colorMap.pop(); isAIPlayer.pop(); NUM_AIS--; NUM_PLAYERS--; }
+  cpChanged();
+}
+function cpSetSize(n) {
+  cancelLocalGameForSettings();
+  SIZE = n;
+  var mp = maxPlayers();
+  while (NUM_PLAYERS > mp && NUM_AIS > 0) { playerNames.pop(); colorMap.pop(); isAIPlayer.pop(); NUM_AIS--; NUM_PLAYERS--; }
+  while (NUM_PLAYERS > mp) { playerNames.splice(NUM_HUMANS - 1, 1); colorMap.splice(NUM_HUMANS - 1, 1); isAIPlayer.splice(NUM_HUMANS - 1, 1); NUM_HUMANS--; NUM_PLAYERS--; }
+  initBoard(); applyCellSize(); renderGrid();
+  cpChanged();
+}
+function cpSmallBtn(label, onclick, disabled, title) {
+  var b = document.createElement('button');
+  b.className = 'mbtn secondary';
+  b.textContent = label;
+  b.style.cssText = 'padding:4px 11px;font-size:13px;margin:0;min-height:0;';
+  if (title) b.title = title;
+  if (disabled) { b.disabled = true; b.style.opacity = '0.35'; b.style.cursor = 'default'; }
+  else b.onclick = onclick;
+  return b;
 }
 
 function getHumanTaken() {
@@ -1940,6 +2021,10 @@ function renderColourPicker() {
   var container = document.getElementById('cp-players');
   container.innerHTML = '';
   var taken = getHumanTaken();
+  // Only one colour palette open at a time (100 swatches per player got very long):
+  // the chosen one, else the first player still without a colour.
+  var openP = (cpOpenPlayer >= 0 && cpOpenPlayer < NUM_HUMANS) ? cpOpenPlayer : -1;
+  if (openP < 0) for (var q = 0; q < NUM_HUMANS; q++) if (colorMap[q] < 0) { openP = q; break; }
 
   // Only show human players
   for (var p = 0; p < NUM_HUMANS; p++) {
@@ -1955,6 +2040,11 @@ function renderColourPicker() {
     } else {
       preview.style.background = '#eee';
     }
+    preview.style.cursor = 'pointer';
+    preview.title = p === openP ? 'Hide colours' : 'Change colour';
+    (function(idx, isOpen) {
+      preview.onclick = function() { cpOpenPlayer = isOpen ? -2 : idx; renderColourPicker(); };
+    })(p, p === openP);
     row.appendChild(preview);
 
     // Name input
@@ -1965,10 +2055,24 @@ function renderColourPicker() {
     nameInp.value = playerNames[p];
     nameInp.placeholder = 'Name';
     (function(idx) {
-      nameInp.oninput = function() { playerNames[idx] = this.value || ('Player '+(idx+1)); };
+      nameInp.oninput = function() { playerNames[idx] = this.value || ('Player '+(idx+1)); saveLocalSetup(); };
+      nameInp.onkeydown = function(e) { if (e.key === 'Enter') confirmColours(); };
     })(p);
     row.appendChild(nameInp);
+    (function(idx) {
+      var rm = cpSmallBtn('\u2715', function() { cpRemoveHuman(idx); }, false, 'Remove this player');
+      rm.style.marginLeft = 'auto';
+      row.appendChild(rm);
+    })(p);
 
+    if (p !== openP) {
+      var chg = cpSmallBtn(colorMap[p] >= 0 ? COLORS[colorMap[p]].name + ' \u25be' : 'Pick colour \u25be', null, false, 'Change colour');
+      (function(idx) { chg.onclick = function() { cpOpenPlayer = idx; renderColourPicker(); }; })(p);
+      chg.style.fontSize = '11px';
+      row.insertBefore(chg, row.lastChild);
+      container.appendChild(row);
+      continue;
+    }
     var swatches = document.createElement('div');
     swatches.className = 'cp-swatches';
     for (var _k = 0; _k < COLORS_ALPHA_ORDER.length; _k++) {
@@ -1994,7 +2098,8 @@ function renderColourPicker() {
           if (taken[colIdx] !== undefined && taken[colIdx] !== player) return;
           // Deselect if clicking own current colour
           if (colorMap[player] === colIdx) { colorMap[player] = -1; }
-          else { colorMap[player] = colIdx; }
+          else { colorMap[player] = colIdx; cpOpenPlayer = -1; } // picked: move on to the next player
+          saveLocalSetup();
           renderColourPicker();
         };
       })(p, ci);
@@ -2003,6 +2108,39 @@ function renderColourPicker() {
     row.appendChild(swatches);
     container.appendChild(row);
   }
+
+  // Add player / AI count / grid, without leaving this screen
+  var mp = maxPlayers();
+  var ctl = document.createElement('div');
+  ctl.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px 14px;justify-content:center;align-items:center;margin:0.4rem 0 0.2rem;font-size:12px;font-weight:600;';
+  var addBtn = cpSmallBtn('+ Add player', cpAddHuman, NUM_PLAYERS >= mp && NUM_AIS === 0,
+    NUM_PLAYERS >= mp ? 'Board is full — a new player replaces an AI' : '');
+  ctl.appendChild(addBtn);
+  var aiWrap = document.createElement('span');
+  aiWrap.style.cssText = 'display:flex;align-items:center;gap:5px;';
+  aiWrap.appendChild(document.createTextNode('AIs'));
+  aiWrap.appendChild(cpSmallBtn('\u2212', function() { cpSetAIs(NUM_AIS - 1); }, NUM_AIS <= Math.max(0, 2 - NUM_HUMANS)));
+  var aiNum = document.createElement('span'); aiNum.textContent = NUM_AIS; aiNum.style.cssText = 'min-width:16px;text-align:center;';
+  aiWrap.appendChild(aiNum);
+  aiWrap.appendChild(cpSmallBtn('+', function() { cpSetAIs(NUM_AIS + 1); }, NUM_PLAYERS >= mp));
+  ctl.appendChild(aiWrap);
+  var gridWrap = document.createElement('span');
+  gridWrap.style.cssText = 'display:flex;align-items:center;gap:5px;';
+  gridWrap.appendChild(document.createTextNode('Grid'));
+  var gsel = document.createElement('select');
+  gsel.style.cssText = 'padding:3px 6px;border-radius:8px;border:1.5px solid #ddd;font-size:12px;color:var(--text-dark);';
+  SIZES.forEach(function(sz) {
+    var o = document.createElement('option'); o.value = sz; o.textContent = sz + '\u00d7' + sz + ' (max ' + maxPlayersForSize(sz) + ')';
+    if (sz === SIZE) o.selected = true; gsel.appendChild(o);
+  });
+  gsel.onchange = function() { cpSetSize(parseInt(this.value, 10) || 5); };
+  gridWrap.appendChild(gsel);
+  ctl.appendChild(gridWrap);
+  container.appendChild(ctl);
+  var cnt = document.createElement('div');
+  cnt.style.cssText = 'font-size:11px;opacity:0.6;margin-bottom:0.2rem;';
+  cnt.textContent = NUM_HUMANS + ' player' + (NUM_HUMANS === 1 ? '' : 's') + ' + ' + NUM_AIS + ' AI' + (NUM_AIS === 1 ? '' : 's') + ' \u00b7 up to ' + mp + ' on this grid';
+  container.appendChild(cnt);
 
   // Show how many unselected
   var unselected = 0;
@@ -2031,6 +2169,7 @@ function randomiseColours() {
   }
   // Assign to humans first
   for (var p = 0; p < NUM_HUMANS; p++) colorMap[p] = available[p];
+  saveLocalSetup();
   renderColourPicker();
 }
 
@@ -2053,9 +2192,11 @@ function assignAIColours() {
 }
 
 function confirmColours() {
+  if (NUM_PLAYERS < 2) return;
   for (var i = 0; i < NUM_HUMANS; i++) {
     if (colorMap[i] < 0) return;
   }
+  saveLocalSetup();
   assignAIColours();
   var aiCols = [];
   for (var i = 0; i < NUM_PLAYERS; i++) if (isAIPlayer[i]) aiCols.push(colorMap[i]);
@@ -2069,17 +2210,35 @@ function confirmColours() {
   matchOrder = [];
   // Tournament mode
   var tcb = $('cp-tournament-mode');
+  var keepTournament = cpKeepTournament && tournamentActive && !!(tcb && tcb.checked);
+  cpKeepTournament = false;
   tournamentActive = !!(tcb && tcb.checked);
   var lcb = $('cp-lastplace-mode');
   lastPlaceWins = !!(lcb && lcb.checked);
-  tournamentScores = {};
-  tournamentRound = 0;
+  if (!keepTournament) { tournamentScores = {}; tournamentRound = 0; }
   setDisplay('cp-panel', 'none');
   startGameWithColours();
 }
 
 function cancelColourPicker() {
   setDisplay('cp-panel', 'none');
+  cpKeepTournament = false;
+  // came here from the win screen: go back to it
+  if (gameStarted && gameMode === 'local' && alive && !alive.some(function(a) { return a; })) setDisplay('overlay', 'flex');
+}
+
+// "Change players" on the local win screen: back to the setup screen with the same
+// names, colours and options, add/remove people, then start the next game.
+var cpKeepTournament = false;
+var cpOpenPlayer = -1; // whose colour palette is open (-1: first without a colour, -2: none)
+function changeLocalSetup() {
+  setDisplay('overlay', 'none');
+  cpKeepTournament = tournamentActive;
+  if (tournamentActive) {
+    var t = $('cp-tournament-mode'), tt = $('cp-tournament-toggle');
+    if (t) t.checked = true; if (tt) tt.className = 'opt-toggle on';
+  }
+  showColourPicker();
 }
 
 function renderSideLB() {
@@ -2263,17 +2422,10 @@ function renderPlayerBar() {
   if (sortByDots) {
     for (var i = 0; i < NUM_PLAYERS; i++) order.push(i);
     order.sort(function(a, b) { return dotCounts[b] - dotCounts[a]; });
-  } else if (randomizeEnabled && currentRoundOrder.length > 0) {
-    // Show in current round's turn order, then dead players at the end
-    var inOrder = {};
-    for (var i = 0; i < currentRoundOrder.length; i++) {
-      order.push(currentRoundOrder[i]);
-      inOrder[currentRoundOrder[i]] = true;
-    }
-    for (var i = 0; i < NUM_PLAYERS; i++) {
-      if (!inOrder[i]) order.push(i); // dead players
-    }
   } else {
+    // Players stay in the same seats even when turn order is randomized (moving the
+    // tags around every round looked like everyone's colours were swapping); the
+    // "Turn N" badge on each tag shows this round's order instead.
     for (var i = 0; i < NUM_PLAYERS; i++) order.push(i);
   }
   for (var k = 0; k < order.length; k++) {
@@ -2301,6 +2453,16 @@ function renderPlayerBar() {
     // only shows on the kill leaderboard, not up here.
     var badges = document.createElement('div');
     badges.className = 'tag-badges';
+    if (randomizeEnabled && alive[i] && !playgroundMode) {
+      var tpos = currentRoundOrder.indexOf(i);
+      if (tpos >= 0) {
+        var tb = document.createElement('span');
+        tb.style.cssText = 'font-size:9px;font-weight:700;opacity:0.7;';
+        tb.textContent = 'Turn ' + (tpos + 1);
+        tb.title = 'Moves ' + (tpos + 1) + ' of ' + currentRoundOrder.length + ' this round';
+        badges.appendChild(tb);
+      }
+    }
     if (!alive[i]) {
       var place = elimOrder.indexOf(i);
       if (place >= 0) {
@@ -2778,6 +2940,7 @@ function showWin(p) {
   lb += '</div>';
   sub.innerHTML = lb;
   var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
+  var oldWL = $('win-waitlist'); if (oldWL) oldWL.remove();
   var paBtn = document.getElementById('play-again-btn');
   recordTournamentRound();
   renderSideTournamentLB();
@@ -2785,6 +2948,7 @@ function showWin(p) {
   paBtn.style.opacity = '';
   paBtn.style.cursor = '';
   paBtn.style.display = '';
+  setDisplay('change-setup-btn', '');
   var _ov = document.getElementById('overlay'); if (_ov) _ov.style.display = 'flex';
   try { renderPlayerBar(); } catch (e) { console.warn('renderPlayerBar failed in showWin:', e); }
   var card = document.querySelector('.win-card');
@@ -3080,6 +3244,9 @@ function goMainMenu() {
   var dp = document.getElementById('death-panel'); if (dp) dp.style.display = 'none';
   var oi = document.getElementById('online-info'); if (oi) oi.style.display = 'none';
   var sl = $('spectator-list'); if (sl) sl.remove();
+  var wlEl = $('wait-list'); if (wlEl) wlEl.remove();
+  var wwl = $('win-waitlist'); if (wwl) wwl.remove();
+  olWaitList = [];
   hideOLPanels();
   showRoomChatTab(false);
   playgroundMode = false;
@@ -3130,17 +3297,24 @@ function playAgain() {
     if (isHost) {
       channel.presence.get(function(err, members) {
         if (err) return;
-        var humans = members.filter(function(m) {
-          return !m.data.spectator || m.data.wantsToPlay;
+        // Seat order: waiting list first, then last game's players by placing
+        // (best first), then anyone else who wants in. Seats = "Players allowed".
+        var byId = {};
+        members.forEach(function(m) { if (olWantsToPlay(m)) byId[m.clientId] = m; });
+        var order = [], seen = {};
+        var addC = function(cid) { if (byId[cid] && !seen[cid]) { seen[cid] = true; order.push(byId[cid]); } };
+        olWaitList.forEach(function(w) { addC(w.clientId); });
+        rankedEntries().forEach(function(en) {
+          olSlotMapStored.forEach(function(x) { if (x.slot === en.pi) addC(x.clientId); });
         });
-        var slotMap = [];
-        for (var i = 0; i < humans.length; i++) {
-          slotMap.push({ clientId: humans[i].clientId, name: humans[i].data.name || 'Player', slot: i });
-        }
+        olSlotMapStored.forEach(function(x) { addC(x.clientId); });
+        members.forEach(function(m) { addC(m.clientId); });
         // Keep the player count within what the chosen grid allows
         var nextSize = olNextSize || SIZE;
         var maxP = maxPlayersForSize(nextSize);
-        if (slotMap.length > maxP) slotMap = slotMap.slice(0, maxP);
+        var nSeats = Math.min(olHumans, maxP, order.length);
+        var slotMap = order.slice(0, nSeats).map(function(m, i) { return { clientId: m.clientId, name: m.data.name || 'Player', slot: i }; });
+        olWaitList = order.slice(nSeats).map(function(m) { return { clientId: m.clientId, name: m.data.name || 'Player' }; });
         if (slotMap.length + olAIs > maxP) olAIs = Math.max(0, maxP - slotMap.length);
         if (slotMap.length + olAIs < 2) olAIs = Math.min(maxP - slotMap.length, 2 - slotMap.length);
         olSize = nextSize;
@@ -3185,7 +3359,7 @@ function playAgain() {
         }
         var aiColsNG = newColorMap.slice(slotMap.length);
         var aiDiffsNG = dealAIMix(aiColsNG);
-        channel.publish('newgame', { lastPlaceWins: lastPlaceWins, aiDiffs: aiDiffsNG, slotMap: slotMap, numPlayers: totalPlayers, numAIs: olAIs, size: nextSize, randomizeEnabled: randomizeEnabled, orderSeed: newOrderSeed(), colorMap: newColorMap });
+        channel.publish('newgame', { lastPlaceWins: lastPlaceWins, aiDiffs: aiDiffsNG, slotMap: slotMap, numPlayers: totalPlayers, numAIs: olAIs, size: nextSize, randomizeEnabled: randomizeEnabled, orderSeed: newOrderSeed(), colorMap: newColorMap, waitList: olWaitList, humansAllowed: olHumans });
       });
     }
   } else {
@@ -3486,16 +3660,110 @@ function updateOLLobby() {
 var olSlotMap = [];
 var olColorMap = {}; // shared colour picks: slot -> colIdx
 
+// ======== WAITING LIST ========
+// People in the room who want to play but didn't get a seat (more people than
+// "Players allowed"). The host keeps the list and broadcasts it. At "Play again"
+// seats go to the waiting list first (in order), then to last game's players by
+// how well they placed — so whoever loses gives up their seat to the next in line.
+var olWaitList = []; // [{ clientId, name }]
+var olLastMembers = []; // last presence snapshot, for previews
+function olWantsToPlay(m) { return !!(m && m.data && (!m.data.spectator || m.data.wantsToPlay)); }
+function olWantCount() { return olLastMembers.filter(olWantsToPlay).length; }
+
+function hostRefreshWaitList(members) {
+  if (!isHost || !gameStarted || !channel) return;
+  var seated = {}; (olSlotMapStored || []).forEach(function(x) { seated[x.clientId] = true; });
+  var present = {}; members.forEach(function(m) { present[m.clientId] = m; });
+  var list = olWaitList.filter(function(w) { return present[w.clientId] && !seated[w.clientId] && olWantsToPlay(present[w.clientId]); });
+  var inList = {}; list.forEach(function(w) { inList[w.clientId] = true; });
+  members.forEach(function(m) {
+    if (!seated[m.clientId] && !inList[m.clientId] && olWantsToPlay(m)) list.push({ clientId: m.clientId, name: m.data.name || 'Player' });
+  });
+  if (JSON.stringify(list) !== JSON.stringify(olWaitList)) {
+    olWaitList = list;
+    channel.publish('waitlist', { list: list });
+  }
+  renderWaitList();
+}
+
+function onWaitList(msg) {
+  if (isHost) return; // host's own copy is the source
+  olWaitList = (msg.data && msg.data.list) || [];
+  renderWaitList();
+}
+
+function waitListText() {
+  if (!olWaitList.length) return '';
+  return '\u23f3 Waiting list: ' + olWaitList.map(function(w, i) {
+    return (i + 1) + '. ' + escHtml(w.name) + (w.clientId === myClientId ? ' <strong>(you)</strong>' : '');
+  }).join(', ');
+}
+
+// What "Play again" would do right now with the host's next-game settings
+function olPreviewNext() {
+  var want = olWantCount();
+  var maxP = maxPlayersForSize(olNextSize || SIZE);
+  var seats = Math.min(olHumans, maxP, want);
+  var ais = Math.max(Math.max(0, 2 - seats), Math.min(olAIs, maxP - seats));
+  return { seats: seats, ais: ais, waiting: Math.max(0, want - seats), maxP: maxP, want: want };
+}
+
+function renderWaitList() {
+  var txt = gameMode === 'online' ? waitListText() : '';
+  var el = $('wait-list');
+  if (!el && txt) {
+    el = document.createElement('div');
+    el.id = 'wait-list';
+    el.style.cssText = 'text-align:center;font-size:12px;opacity:0.85;margin-bottom:0.3rem;';
+    var oi = $('online-info');
+    if (oi) oi.parentNode.insertBefore(el, oi.nextSibling);
+  }
+  if (el) { el.innerHTML = txt; el.style.display = txt ? '' : 'none'; }
+  // Win screen copy (the overlay covers the one above)
+  var card = document.querySelector('.win-card');
+  var ov = $('overlay');
+  if (card && ov && ov.style.display === 'flex' && gameMode === 'online') {
+    var wl = $('win-waitlist');
+    if (!wl) {
+      wl = document.createElement('div'); wl.id = 'win-waitlist';
+      wl.style.cssText = 'font-size:12px;color:var(--text-dark);margin-top:8px;';
+      var pa = $('play-again-btn'); if (pa && pa.parentNode === card) card.insertBefore(wl, pa); else card.appendChild(wl);
+    }
+    var mine = -1; olWaitList.forEach(function(w, i) { if (w.clientId === myClientId) mine = i; });
+    wl.innerHTML = (mine >= 0 ? '<div style="font-weight:700;margin-bottom:2px;">You\'re #' + (mine + 1) + ' in line \u2014 you get the next free seat</div>' : '') +
+      (txt ? '<div style="opacity:0.7;">' + txt + '</div>' : '');
+  } else {
+    var wl2 = $('win-waitlist'); if (wl2) wl2.remove();
+  }
+  var info = document.querySelector('.ngs-info');
+  if (info && isHost) {
+    var pv = olPreviewNext();
+    info.textContent = 'Next game: ' + pv.seats + ' player' + (pv.seats === 1 ? '' : 's') + ' + ' + pv.ais + ' AI' + (pv.ais === 1 ? '' : 's') +
+      (pv.waiting ? ' \u00b7 ' + pv.waiting + ' waiting' : '') + ' \u00b7 grid fits ' + pv.maxP;
+  }
+}
+
+// Seats in the lobby: host first, then everyone else; anyone past "Human slots" waits.
+function olLobbySeating() {
+  var ppl = onlinePlayers.filter(function(p) { return !p.spectator; });
+  ppl.sort(function(a, b) { return (b.host ? 1 : 0) - (a.host ? 1 : 0); });
+  var n = Math.min(olHumans, olMaxPlayers());
+  return { seated: ppl.slice(0, n), waiting: ppl.slice(n) };
+}
 function olStartGame() {
-  var total = onlinePlayers.length + olAIs;
+  var st = olLobbySeating();
+  if (st.seated.length + olAIs > olMaxPlayers()) olAIs = Math.max(0, olMaxPlayers() - st.seated.length);
+  var total = st.seated.length + olAIs;
   if (total < 2) return;
-  olSlotMap = onlinePlayers.map(function(p, i) { return { clientId: p.clientId, name: p.name, slot: i }; });
-  channel.publish('setup', { size: olSize, numPlayers: total, numAIs: olAIs, numHumans: onlinePlayers.length, slotMap: olSlotMap });
+  olSlotMap = st.seated.map(function(p, i) { return { clientId: p.clientId, name: p.name, slot: i }; });
+  olWaitList = st.waiting.map(function(p) { return { clientId: p.clientId, name: p.name || 'Player' }; });
+  channel.publish('setup', { size: olSize, numPlayers: total, numAIs: olAIs, numHumans: st.seated.length, slotMap: olSlotMap, waitList: olWaitList });
 }
 
 function onOLSetup(msg) {
   var d = msg.data;
   olSlotMap = d.slotMap;
+  olWaitList = d.waitList || [];
   SIZE = d.size; NUM_PLAYERS = d.numPlayers; NUM_AIS = d.numAIs;
   NUM_HUMANS = d.numHumans;
   mySlot = -1;
@@ -3622,7 +3890,11 @@ function renderOLColourPicker() {
     for (var i = 0; i < NUM_HUMANS; i++) {
       if (olColorMap[i] === undefined || olColorMap[i] < 0) { allPicked = false; break; }
     }
-    if (!isHost) {
+    var wpos = -1; olWaitList.forEach(function(w, i) { if (w.clientId === myClientId) wpos = i; });
+    if (mySlot < 0 && wpos >= 0) {
+      guestWait.style.display = '';
+      guestWait.textContent = 'The room is full — you\'re #' + (wpos + 1) + ' on the waiting list and will watch this game.';
+    } else if (!isHost) {
       guestWait.style.display = '';
       guestWait.textContent = allPicked ? 'Waiting for host to start…' : 'Pick your colour!';
     } else {
@@ -3657,7 +3929,7 @@ function olConfirmColours() {
 
   var aiColsHost = []; for (var q = NUM_HUMANS; q < NUM_PLAYERS; q++) aiColsHost.push(finalMap[q]);
   var aiDiffsOut = dealAIMix(aiColsHost);
-  channel.publish('start', { aiDiffs: aiDiffsOut, size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, slotMap: olSlotMap, colorMap: finalMap, shuffledOrder: shuffledOrder, randomizeEnabled: !!(rcb && rcb.checked), orderSeed: newOrderSeed(), tournamentEnabled: !!($('ol-tournament-mode') && $('ol-tournament-mode').checked), lastPlaceWins: !!($('ol-lastplace-mode') && $('ol-lastplace-mode').checked) });
+  channel.publish('start', { aiDiffs: aiDiffsOut, size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, slotMap: olSlotMap, colorMap: finalMap, shuffledOrder: shuffledOrder, randomizeEnabled: !!(rcb && rcb.checked), orderSeed: newOrderSeed(), tournamentEnabled: !!($('ol-tournament-mode') && $('ol-tournament-mode').checked), lastPlaceWins: !!($('ol-lastplace-mode') && $('ol-lastplace-mode').checked), waitList: olWaitList, humansAllowed: olHumans });
 }
 
 function onOLStart(msg) {
@@ -3668,7 +3940,8 @@ function onOLStart(msg) {
   saveActiveRoomRecord();
   randomizeEnabled = !!d.randomizeEnabled;
   orderSeed = d.orderSeed || 0;
-  isSpectator = false;
+  if (d.waitList) olWaitList = d.waitList;
+  if (d.humansAllowed !== undefined) olHumans = d.humansAllowed;
   tournamentActive = !!d.tournamentEnabled;
   lastPlaceWins = !!d.lastPlaceWins;
   tournamentScores = {};
@@ -3718,10 +3991,19 @@ function onOLStart(msg) {
   setDisplay('local-settings', 'none');
   setDisplay('online-info', '');
   document.getElementById('online-info').innerHTML = 'Room: <strong>' + escHtml(roomCode) + '</strong> &bull; You are <strong>' + escHtml(PN(mySlot)) + '</strong> &nbsp; <button class="btn" onclick="olLeave()" style="padding:3px 10px;font-size:10px;">Leave</button>';
+  olAIs = NUM_AIS; olSize = SIZE;
+  // Didn't get a seat (room full): watch this game from the waiting list
+  isSpectator = mySlot < 0;
+  if (isSpectator) {
+    wantsToPlay = true;
+    if (channel) channel.presence.update({ name: myName, host: isHost, spectator: true, wantsToPlay: true });
+    updateSpectatorUI();
+  }
   initBoard(); applyCellSize(); renderGrid(); renderPlayerBar(); renderSideLB(); updateUI();
   updateTournamentBar();
   olScheduleAI();
   updateSpectatorList();
+  renderWaitList();
 }
 
 function onOLNewGame() {
@@ -3874,6 +4156,7 @@ function olShowWin(p) {
   sub.innerHTML = lb;
   // Remove old host settings
   var oldS = document.querySelector('.win-host-settings'); if (oldS) oldS.remove();
+  setDisplay('change-setup-btn', 'none');
   recordTournamentRound();
   renderSideTournamentLB();
   var paBtn = document.getElementById('play-again-btn');
@@ -3883,73 +4166,8 @@ function olShowWin(p) {
     paBtn.style.opacity = '';
     paBtn.style.cursor = '';
     paBtn.style.display = '';
-    // Add host settings below play again button
-    var settingsDiv = document.createElement('div');
-    settingsDiv.className = 'win-host-settings';
-    settingsDiv.style.cssText = 'margin-top:8px;font-size:12px;text-align:center;';
-
-    var titleDiv = document.createElement('div');
-    titleDiv.style.cssText = 'margin-bottom:6px;font-weight:600;opacity:0.6;';
-    titleDiv.textContent = 'Next game settings';
-    settingsDiv.appendChild(titleDiv);
-
-    var rowDiv = document.createElement('div');
-    rowDiv.style.cssText = 'display:flex;gap:12px;justify-content:center;align-items:center;flex-wrap:wrap;';
-
-    // AI counter
-    var aiSpan = document.createElement('span');
-    aiSpan.style.cssText = 'font-weight:600;display:flex;align-items:center;gap:4px;';
-    aiSpan.appendChild(document.createTextNode('AI: '));
-    var btnStyle = 'border:none;background:rgba(0,0,0,0.1);border-radius:6px;width:28px;height:28px;cursor:pointer;font-weight:700;font-size:16px;';
-    var minusBtn = document.createElement('button');
-    minusBtn.textContent = '−';
-    minusBtn.style.cssText = btnStyle;
-    var aiVal = document.createElement('span');
-    aiVal.textContent = olAIs;
-    aiVal.style.cssText = 'min-width:20px;text-align:center;';
-    var plusBtn = document.createElement('button');
-    plusBtn.textContent = '+';
-    plusBtn.style.cssText = btnStyle;
-    // Humans who'll be in the next game (players + spectators wanting in) aren't known
-    // until "Play again"; use the current human count for the limits shown here.
-    var nextHumans = Math.max(1, NUM_HUMANS);
-    olNextSize = SIZE;
-    var clampAIs = function() {
-      var maxAI = Math.max(0, maxPlayersForSize(olNextSize) - nextHumans);
-      var minAI = Math.max(0, 2 - nextHumans);
-      olAIs = Math.max(minAI, Math.min(maxAI, olAIs));
-      aiVal.textContent = olAIs;
-      minusBtn.disabled = olAIs <= minAI; minusBtn.style.opacity = minusBtn.disabled ? '0.35' : '';
-      plusBtn.disabled = olAIs >= maxAI; plusBtn.style.opacity = plusBtn.disabled ? '0.35' : '';
-    };
-    minusBtn.onclick = function() { olAIs--; clampAIs(); };
-    plusBtn.onclick = function() { olAIs++; clampAIs(); };
-    aiSpan.appendChild(minusBtn);
-    aiSpan.appendChild(aiVal);
-    aiSpan.appendChild(plusBtn);
-    rowDiv.appendChild(aiSpan);
-
-    // Grid select
-    var gridSpan = document.createElement('span');
-    gridSpan.style.cssText = 'font-weight:600;display:flex;align-items:center;gap:4px;';
-    gridSpan.appendChild(document.createTextNode('Grid: '));
-    var sizeSel = document.createElement('select');
-    sizeSel.id = 'ol-win-size';
-    sizeSel.style.cssText = 'padding:4px 8px;border-radius:6px;border:1px solid #ddd;font-size:12px;';
-    for (var s = 0; s < SIZES.length; s++) {
-      var opt = document.createElement('option'); opt.value = SIZES[s]; opt.textContent = SIZES[s] + '×' + SIZES[s];
-      if (SIZES[s] === SIZE) opt.selected = true;
-      sizeSel.appendChild(opt);
-    }
-    // Don't touch SIZE yet: the finished board is still on screen and sized by SIZE
-    sizeSel.onchange = function() { olNextSize = parseInt(this.value) || 5; clampAIs(); };
-    gridSpan.appendChild(sizeSel);
-    rowDiv.appendChild(gridSpan);
-    clampAIs();
-
-    settingsDiv.appendChild(rowDiv);
     var card = document.querySelector('.win-card');
-    if (card) card.appendChild(settingsDiv);
+    if (card) card.appendChild(buildNextGameSettings());
   } else {
     paBtn.textContent = 'Waiting for host…';
     paBtn.style.opacity = '0.5';
@@ -3960,6 +4178,90 @@ function olShowWin(p) {
   try { renderPlayerBar(); } catch (e) { console.warn('renderPlayerBar failed in olShowWin:', e); }
   var card2 = document.querySelector('.win-card');
   if (card2) { try { renderTournamentStandings(card2); } catch (e) { console.warn('renderTournamentStandings failed:', e); } }
+  renderWaitList();
+}
+
+// Host's "Next game settings" on the online win screen: players allowed, AIs,
+// grid and game modes. Everyone who wants to play but doesn't fit goes on the
+// waiting list. Nothing changes until "Play again".
+function buildNextGameSettings() {
+  olNextSize = SIZE;
+  var box = document.createElement('div');
+  box.className = 'win-host-settings';
+  box.style.cssText = 'margin-top:10px;padding-top:8px;border-top:1px solid rgba(0,0,0,0.1);font-size:12px;text-align:center;color:var(--text-dark);';
+  var title = document.createElement('div');
+  title.style.cssText = 'margin-bottom:6px;font-weight:700;opacity:0.7;';
+  title.textContent = 'Next game settings';
+  box.appendChild(title);
+
+  var rows = document.createElement('div');
+  rows.style.cssText = 'display:flex;gap:8px 16px;justify-content:center;align-items:center;flex-wrap:wrap;';
+  box.appendChild(rows);
+  var btnStyle = 'border:none;background:rgba(0,0,0,0.1);border-radius:6px;width:28px;height:28px;cursor:pointer;font-weight:700;font-size:16px;color:var(--text-dark);';
+  function stepper(label, get, set) {
+    var span = document.createElement('span');
+    span.style.cssText = 'font-weight:600;display:flex;align-items:center;gap:4px;';
+    span.appendChild(document.createTextNode(label + ' '));
+    var minus = document.createElement('button'); minus.textContent = '\u2212'; minus.style.cssText = btnStyle;
+    var val = document.createElement('span'); val.style.cssText = 'min-width:20px;text-align:center;';
+    var plus = document.createElement('button'); plus.textContent = '+'; plus.style.cssText = btnStyle;
+    minus.onclick = function() { set(get() - 1); refresh(); };
+    plus.onclick = function() { set(get() + 1); refresh(); };
+    span.appendChild(minus); span.appendChild(val); span.appendChild(plus);
+    rows.appendChild(span);
+    return { val: val, minus: minus, plus: plus };
+  }
+  var hs = stepper('Players allowed', function() { return olHumans; }, function(v) { olHumans = v; });
+  var as = stepper('AIs', function() { return olAIs; }, function(v) { olAIs = v; });
+
+  var gridSpan = document.createElement('span');
+  gridSpan.style.cssText = 'font-weight:600;display:flex;align-items:center;gap:4px;';
+  gridSpan.appendChild(document.createTextNode('Grid '));
+  var sizeSel = document.createElement('select');
+  sizeSel.id = 'ol-win-size';
+  sizeSel.style.cssText = 'padding:4px 8px;border-radius:6px;border:1px solid #ddd;font-size:12px;color:var(--text-dark);';
+  SIZES.forEach(function(sz) {
+    var opt = document.createElement('option'); opt.value = sz; opt.textContent = sz + '\u00d7' + sz;
+    if (sz === SIZE) opt.selected = true;
+    sizeSel.appendChild(opt);
+  });
+  // Don't touch SIZE yet: the finished board is still on screen and sized by SIZE
+  sizeSel.onchange = function() { olNextSize = parseInt(this.value, 10) || 5; refresh(); };
+  gridSpan.appendChild(sizeSel);
+  rows.appendChild(gridSpan);
+
+  var opts = document.createElement('div');
+  opts.style.cssText = 'display:flex;gap:6px 14px;justify-content:center;flex-wrap:wrap;margin-top:6px;';
+  function check(label, get, set) {
+    var l = document.createElement('label');
+    l.style.cssText = 'display:flex;align-items:center;gap:4px;cursor:pointer;font-weight:600;';
+    var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = get();
+    cb.onchange = function() { set(cb.checked); };
+    l.appendChild(cb); l.appendChild(document.createTextNode(label));
+    opts.appendChild(l);
+  }
+  check('\ud83d\udd00 Random turn order', function() { return randomizeEnabled; }, function(v) { randomizeEnabled = v; });
+  check('\ud83d\udc80 Last place wins', function() { return lastPlaceWins; }, function(v) { lastPlaceWins = v; });
+  box.appendChild(opts);
+
+  var info = document.createElement('div');
+  info.className = 'ngs-info';
+  info.style.cssText = 'margin-top:6px;font-size:11px;opacity:0.7;';
+  box.appendChild(info);
+
+  function setBtn(b, off) { b.disabled = off; b.style.opacity = off ? '0.35' : ''; b.style.cursor = off ? 'default' : 'pointer'; }
+  function refresh() {
+    var maxP = maxPlayersForSize(olNextSize);
+    olHumans = Math.max(0, Math.min(maxP, olHumans));
+    var seats = Math.min(olHumans, Math.max(1, olWantCount()));
+    olAIs = Math.max(Math.max(0, 2 - seats), Math.min(maxP - seats, olAIs));
+    hs.val.textContent = olHumans; as.val.textContent = olAIs;
+    setBtn(hs.minus, olHumans <= 0); setBtn(hs.plus, olHumans >= maxP);
+    setBtn(as.minus, olAIs <= Math.max(0, 2 - seats)); setBtn(as.plus, seats + olAIs >= maxP);
+    renderWaitList();
+  }
+  setTimeout(refresh, 0);
+  return box;
 }
 
 function olLeave() {
@@ -4948,7 +5250,7 @@ function updateSpectatorUI() {
       : 'padding:6px 16px;font-size:13px;font-weight:700;border-radius:10px;background:rgba(255,255,255,0.25);';
     oi.innerHTML = 'Room: <strong>' + escHtml(roomCode) + '</strong> &bull; <span class="spectator-badge">Spectating</span> ' +
       '<button class="btn" onclick="toggleWantsToPlay()" style="' + btnStyle + '">' +
-      (wantsToPlay ? '✅ Joining next game' : '👁 Staying as spectator') + '</button> ' +
+      (wantsToPlay ? '✅ In line to play' : '👁 Just watching') + '</button> ' +
       '<button class="btn" onclick="olLeave()" style="padding:3px 10px;font-size:10px;">Leave</button>';
   }
   updateSpectatorList();
@@ -4960,7 +5262,7 @@ function updateSpectatorList() {
     if (err || !members) return;
     var specs = [];
     for (var i = 0; i < members.length; i++) {
-      if (members[i].data && members[i].data.spectator) {
+      if (members[i].data && members[i].data.spectator && !members[i].data.wantsToPlay) {
         specs.push(members[i].data.name || 'Anon');
       }
     }
@@ -4973,7 +5275,7 @@ function updateSpectatorList() {
       if (oi) oi.parentNode.insertBefore(el, oi.nextSibling);
     }
     if (specs.length > 0) {
-      el.innerHTML = '👁 ' + specs.length + ' spectating: ' + specs.map(function(s) { return escHtml(s); }).join(', ');
+      el.innerHTML = '👁 ' + specs.length + ' watching: ' + specs.map(function(s) { return escHtml(s); }).join(', ');
       el.style.display = '';
     } else {
       el.style.display = 'none';
@@ -5219,6 +5521,7 @@ function subscribeRoomEvents() {
   channel.subscribe('newgame', onOLNewGame);
   channel.subscribe('sync', onSyncReceived);
   channel.subscribe('requestsync', onRequestSync);
+  channel.subscribe('waitlist', onWaitList);
   channel.subscribe('hostmigrate', onHostMigrate);
   channel.subscribe('endtournament', function() { endTournament(); });
   channel.subscribe('slotconvert', onSlotConvert);
@@ -5244,6 +5547,7 @@ function onRequestSync(msg) {
       tournamentActive: tournamentActive, tournamentScores: tournamentScores, tournamentRound: tournamentRound,
       lastPlaceWins: lastPlaceWins,
       randomizeEnabled: randomizeEnabled, orderSeed: orderSeed,
+      waitList: olWaitList, humansAllowed: olHumans,
       isAIPlayer: isAIPlayer.slice(), aiDiffs: aiDiffCache.map,
       slotMap: olSlotMapStored,
       gameStarted: true
@@ -5359,6 +5663,9 @@ function onSyncReceived(msg) {
   tournamentRound = d.tournamentRound || 0;
   if (d.slotMap) olSlotMapStored = d.slotMap.slice();
   else if (!olSlotMapStored) olSlotMapStored = [];
+  if (d.waitList) olWaitList = d.waitList;
+  if (d.humansAllowed !== undefined) olHumans = d.humansAllowed;
+  olAIs = NUM_AIS;
 
   if (gotSlot) {
     mySlot = d.assignedSlot;
@@ -5381,12 +5688,13 @@ function onSyncReceived(msg) {
     document.getElementById('online-info').innerHTML = 'Room: <strong>' + escHtml(roomCode) + '</strong> &bull; You are <strong>' + escHtml(PN(mySlot)) + '</strong> &nbsp; <button class="btn" onclick="olLeave()" style="padding:3px 10px;font-size:10px;">Leave</button>';
   } else {
     document.getElementById('online-info').innerHTML = 'Room: <strong>' + escHtml(roomCode) + '</strong> &bull; <span class="spectator-badge">Spectating</span> ' +
-      '<button class="btn" onclick="toggleWantsToPlay()" style="padding:6px 16px;font-size:13px;font-weight:700;border-radius:10px;">' + (wantsToPlay ? '✅ Joining next game' : '👁 Staying as spectator') + '</button> ' +
+      '<button class="btn" onclick="toggleWantsToPlay()" style="padding:6px 16px;font-size:13px;font-weight:700;border-radius:10px;">' + (wantsToPlay ? '✅ In line to play' : '👁 Just watching') + '</button> ' +
       '<button class="btn" onclick="olLeave()" style="padding:3px 10px;font-size:10px;">Leave</button>';
   }
   applyCellSize(); renderGrid(); renderPlayerBar(); renderSideLB(); updateUI();
   updateBlockedSquares();
   updateTournamentBar();
+  renderWaitList();
 }
 
 // When a late joiner connects and game is already running, request sync
@@ -5394,7 +5702,10 @@ var _origUpdateOLLobby = updateOLLobby;
 updateOLLobby = function() {
   channel.presence.get(function(err, members) {
     if (err) return;
-    onlinePlayers = members.map(function(m) { return { clientId: m.clientId, name: m.data.name, host: m.data.host, spectator: m.data.spectator }; });
+    olLastMembers = members;
+    onlinePlayers = members.map(function(m) { return { clientId: m.clientId, name: m.data.name, host: m.data.host, spectator: m.data.spectator, wantsToPlay: m.data.wantsToPlay }; });
+    var lobbyWaiting = {};
+    if (!gameStarted) olLobbySeating().waiting.forEach(function(p) { lobbyWaiting[p.clientId] = true; });
     var list = document.getElementById('ol-lob-list');
     if (list) {
       list.innerHTML = '';
@@ -5407,6 +5718,7 @@ updateOLLobby = function() {
         var txt = onlinePlayers[i].name;
         if (onlinePlayers[i].host) txt += ' (host)';
         if (onlinePlayers[i].spectator) txt += ' 👁';
+        if (lobbyWaiting[onlinePlayers[i].clientId]) txt += ' ⏳ waiting (room full)';
         if (onlinePlayers[i].clientId === myClientId) txt += ' — you';
         div.appendChild(document.createTextNode(txt));
         // Host can transfer host role
@@ -5428,16 +5740,19 @@ updateOLLobby = function() {
       }
     }
     if (isHost) {
-      var total = onlinePlayers.length + olAIs;
-      document.getElementById('ol-lob-info').textContent = onlinePlayers.length + '/' + olHumans + ' humans' + (olAIs > 0 ? ' + ' + olAIs + ' AI' + (olAIs > 1 ? 's' : '') : '');
+      var st = olLobbySeating();
+      var seatedN = st.seated.length, aisN = Math.min(olAIs, Math.max(0, olMaxPlayers() - seatedN));
+      var total = seatedN + aisN;
+      document.getElementById('ol-lob-info').textContent = onlinePlayers.length + ' in room \u00b7 ' + olHumans + ' player seat' + (olHumans === 1 ? '' : 's') + (olAIs > 0 ? ' + ' + olAIs + ' AI' + (olAIs > 1 ? 's' : '') : '') + (st.waiting.length ? ' \u00b7 ' + st.waiting.length + ' will wait' : '');
       var btn = document.getElementById('ol-lob-start');
-      if (total >= 2) { btn.textContent = 'Start (' + onlinePlayers.length + ' humans + ' + olAIs + ' AIs)'; btn.style.opacity = '1'; }
+      if (total >= 2) { btn.textContent = 'Start (' + seatedN + ' player' + (seatedN === 1 ? '' : 's') + ' + ' + aisN + ' AI' + (aisN === 1 ? '' : 's') + ')'; btn.style.opacity = '1'; }
       else { btn.textContent = 'Need 2+ total players'; btn.style.opacity = '0.5'; }
       olUpdateLobbyPresence(onlinePlayers.length);
     } else {
       document.getElementById('ol-lob-info').textContent = onlinePlayers.length + ' players in room';
     }
     if (gameStarted) updateSpectatorList();
+    if (gameStarted && isHost) hostRefreshWaitList(members); else renderWaitList();
     // Host: check if anyone we're waiting on for a disconnect grace period has come back
     if (isHost) {
       var presentIds = {};
@@ -5465,10 +5780,12 @@ onOLNewGame = function(msg) {
       if (d.slotMap[i].clientId === myClientId) { gotSlot = true; break; }
     }
   }
-  if (gotSlot || !isSpectator) {
-    isSpectator = false;
-  }
-  // else: stay spectator
+  // No seat this game (room full / chose to watch) -> spectator, on the waiting list if wanted
+  isSpectator = !gotSlot;
+  if (d.waitList) olWaitList = d.waitList;
+  if (d.humansAllowed !== undefined) olHumans = d.humansAllowed;
+  if (d.numAIs !== undefined) olAIs = d.numAIs;
+  if (d.size) olSize = d.size;
   gameStarted = true;
   var _ov = $('overlay'); if (_ov) _ov.style.display = 'none';
   var _dp = $('death-panel'); if (_dp) _dp.style.display = 'none';
@@ -5508,7 +5825,7 @@ onOLNewGame = function(msg) {
         oi.innerHTML = 'Room: <strong>' + escHtml(roomCode) + '</strong> &bull; You are <strong>' + escHtml(PN(mySlot)) + '</strong> &nbsp; <button class="btn" onclick="olLeave()" style="padding:3px 10px;font-size:10px;">Leave</button>';
       } else {
         oi.innerHTML = 'Room: <strong>' + escHtml(roomCode) + '</strong> &bull; <span class="spectator-badge">Spectating</span> ' +
-          '<button class="btn" onclick="toggleWantsToPlay()" style="padding:6px 16px;font-size:13px;font-weight:700;border-radius:10px;">' + (wantsToPlay ? '✅ Joining next game' : '👁 Staying as spectator') + '</button> ' +
+          '<button class="btn" onclick="toggleWantsToPlay()" style="padding:6px 16px;font-size:13px;font-weight:700;border-radius:10px;">' + (wantsToPlay ? '✅ In line to play' : '👁 Just watching') + '</button> ' +
           '<button class="btn" onclick="olLeave()" style="padding:3px 10px;font-size:10px;">Leave</button>';
       }
     }
@@ -5522,11 +5839,14 @@ onOLNewGame = function(msg) {
   updateTournamentBar();
   moveQueue = []; processing = false;
   olScheduleAI();
-  // Update presence — if we joined as player, clear spectator flag
-  if (!isSpectator && channel) {
-    channel.presence.update({ name: myName, host: isHost, spectator: false, wantsToPlay: true });
+  // Update presence — seated players clear the spectator flag, the rest stay in line
+  if (channel) {
+    if (!isSpectator) channel.presence.update({ name: myName, host: isHost, spectator: false, wantsToPlay: true });
+    else channel.presence.update({ name: myName, host: isHost, spectator: true, wantsToPlay: wantsToPlay });
   }
+  if (isSpectator) updateSpectatorUI();
   updateSpectatorList();
+  renderWaitList();
 };
 
 // Pre-fill name inputs with username
