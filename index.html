@@ -722,7 +722,6 @@
 <div class="online-info" id="online-info" style="display:none;"></div>
 
 <div class="row sort-btn">
-  <button class="btn" id="undo-btn" onclick="undoMove()" style="display:none;" title="Undo (Z)">↶ Undo</button>
   <button class="btn" id="forfeit-btn" onclick="forfeit()" style="display:none;margin-left:4px;background:#c94f4f;color:#fff;">Forfeit</button>
 </div>
 <div class="player-bar" id="player-bar"></div>
@@ -1287,7 +1286,7 @@ function renderSettingsPanel() {
     l.appendChild(cb); l.appendChild(document.createTextNode(' ' + o[1])); tg.appendChild(l);
   });
   var kr = section('Keyboard shortcuts');
-  kr.innerHTML = '<div class="set-keys"><b>Z</b> / <b>Ctrl+Z</b> undo (local) &nbsp; <b>Enter</b> / <b>R</b> play again &nbsp; <b>Esc</b> close window &nbsp; <b>S</b> settings &nbsp; <b>?</b> how to play</div>';
+  kr.innerHTML = '<div class="set-keys"><b>Enter</b> / <b>R</b> play again &nbsp; <b>Esc</b> close window &nbsp; <b>S</b> settings &nbsp; <b>?</b> how to play</div>';
 }
 
 // ---- Sound effects (generated, no files) ----
@@ -1326,30 +1325,7 @@ function gameStatsHtml() {
   return html + '</div>';
 }
 
-// ---- Undo (local games) ----
-var undoStack = [];
-function pushUndo() {
-  if (gameMode !== 'local' || playgroundMode || isAI(turn)) return;
-  undoStack.push(JSON.stringify({ board: board, turn: turn, turnQueue: turnQueue, currentRoundOrder: currentRoundOrder, placed: placed, alive: alive,
-    elimOrder: elimOrder, elimInfo: elimInfo, killCounts: killCounts, roundNum: roundNum, moveNum: moveNum, lpwAnnounced: lpwAnnounced,
-    lastMoveCell: lastMoveCell, bestChain: bestChain }));
-  if (undoStack.length > 200) undoStack.shift();
-}
 function gameIsOver() { var ov = $('overlay'); return !!(ov && ov.style.display === 'flex'); }
-function undoMove() {
-  if (gameMode !== 'local' || !gameStarted || !undoStack.length || gameIsOver()) return;
-  var st = JSON.parse(undoStack.pop());
-  gameGeneration++; // stops a running cascade and any queued AI move
-  animating = false;
-  var g = $('grid'); if (g) g.querySelectorAll('.flying-dot').forEach(function(d) { d.remove(); });
-  board = st.board; turn = st.turn; turnQueue = st.turnQueue; currentRoundOrder = st.currentRoundOrder; placed = st.placed; alive = st.alive;
-  elimOrder = st.elimOrder; elimInfo = st.elimInfo; killCounts = st.killCounts; roundNum = st.roundNum; moveNum = st.moveNum; lpwAnnounced = st.lpwAnnounced;
-  lastMoveCell = st.lastMoveCell; bestChain = st.bestChain;
-  setDisplay('death-panel', 'none');
-  updateAllCells();
-  if (allPlaced()) clearBlockedSquares(); else updateBlockedSquares();
-  renderPlayerBar(); renderSideLB(); updateUI();
-}
 
 // ---- Remember local settings between visits ----
 var localSettingsLoaded = false;
@@ -1393,11 +1369,7 @@ document.addEventListener('keydown', function(e) {
     if (vis('death-panel')) return dismissDeath();
     return;
   }
-  if (e.ctrlKey || e.metaKey || e.altKey) {
-    if ((e.key === 'z' || e.key === 'Z') && !e.altKey) { e.preventDefault(); undoMove(); }
-    return;
-  }
-  if (e.key === 'z' || e.key === 'Z') return undoMove();
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 's' || e.key === 'S') return vis('settings-panel') ? closeSettings() : openSettings();
   if (e.key === '?') return showOLPanel('ol-help');
   if ((e.key === 'Enter' || e.key === 'r' || e.key === 'R') && gameIsOver()) {
@@ -2133,7 +2105,7 @@ function initBoard() {
   }
   placed = []; alive = []; elimOrder = []; elimInfo = {}; killCounts = []; lpwAnnounced = false;
   roundNum = 0; moveNum = 0;
-  undoStack = []; lastMoveCell = null; bestChain = { n: 0, p: -1 }; moveExplosions = 0;
+  lastMoveCell = null; bestChain = { n: 0, p: -1 }; moveExplosions = 0;
   for (var i = 0; i < NUM_PLAYERS; i++) { placed.push(false); alive.push(true); killCounts.push(0); }
   animating = false;
   gameGeneration++;
@@ -2275,8 +2247,6 @@ function updateForfeitBtn() {
   else if (gameMode === 'online') show = !isSpectator && mySlot >= 0 && !!alive[mySlot];
   else { show = false; for (var h = 0; h < NUM_PLAYERS; h++) if (!isAIPlayer[h] && alive[h]) show = true; }
   fb.style.display = show ? '' : 'none';
-  var ub = $('undo-btn');
-  if (ub) ub.style.display = (gameMode === 'local' && gameStarted && !playgroundMode && undoStack.length && !gameIsOver()) ? '' : 'none';
 }
 
 // ======== COLOUR PICKER ========
@@ -3089,7 +3059,7 @@ function doMove(r, c) {
   if (!placed[turn]) {
     if (cell.owner >= 0) return;
     if (isBlockedByRadius(r, c)) return;
-    pushUndo(); markLastMove(r, c);
+    markLastMove(r, c);
     cell.owner = turn; cell.dots = 3; placed[turn] = true;
     updateCell(r, c); updateCounts();
     if (allPlaced()) { clearBlockedSquares(); if (!playgroundMode) bumpOpeningThrees(); }
@@ -3101,7 +3071,7 @@ function doMove(r, c) {
     return;
   }
   if (cell.owner !== turn) return;
-  pushUndo(); markLastMove(r, c);
+  markLastMove(r, c);
   cell.dots++;
   updateCell(r, c);
   processExplosions(function() {
