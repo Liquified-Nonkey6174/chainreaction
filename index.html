@@ -677,6 +677,9 @@
   .stats-table td:first-child, .stats-table th:first-child { text-align: left; }
   .stats-table tbody tr:first-child td { font-weight: 700; }
   .stats-table th.sortable { cursor: pointer; }
+  /* tournament box heading on one line; room for the "+pts" column in the live leaderboard */
+  .side-tourn-lb-title { white-space: nowrap; font-size: 10.5px; }
+  .side-lb-row { grid-template-columns: auto 1fr auto auto auto; }
   .tsum-table td:nth-child(2), .tsum-table th:nth-child(2) { text-align: left; }
   .stats-table th.on { opacity: 1; text-decoration: underline; text-underline-offset: 3px; }
   .win-card { max-width: min(640px, 94vw); }
@@ -1508,6 +1511,7 @@ function gameIsOver() { var ov = $('overlay'); return !!(ov && ov.style.display 
 // simulated games differ. A player's chance is the share of simulated games they win.
 // In Last Place Wins the "win" is being the first one knocked out.
 var winWorker = null, winJobId = 0, winChance = null, winChanceN = 0, winWorkerFailed = false;
+var tournChance = null; // chance to be top of the tournament standings once this game ends
 var WIN_WORKER_SRC = [
   'var I = SmartassAI._internals, BASE_W = SmartassAI.WEIGHTS, latest = 0;',
   'onmessage = function (e) { latest = e.data.id; run(e.data); };',
@@ -1529,11 +1533,12 @@ var WIN_WORKER_SRC = [
   '  for (var k = 0; k < cands.length; k++) { var v = score(I.applyClick(st, size, np, cands[k]), size, np, me, w, lpw) + Math.random() * 0.5; if (v > bv) { bv = v; best = cands[k]; } }',
   '  return best;',
   '}',
+  // One simulated finish of the game. Returns { g: game-win share per player, t: tournament-lead
+  // share per player (only when job.tour is set) }.
   'function rollout(job, w) {',
   '  var size = job.size, np = job.np, st = { own: Int16Array.from(job.own), dots: Int8Array.from(job.dots) };',
-  '  var res = []; for (var i = 0; i < np; i++) res.push(0);',
-  '  var c = counts(st, np), aliveNow = c.map(function (x) { return x > 0; });',
-  '  var queue = job.queue.slice(), cap = size * size * 4 + 150;',
+  '  var c = counts(st, np), aliveNow = c.map(function (x) { return x > 0; }), elims = [];',
+  '  var queue = job.queue.slice(), cap = size * size * 4 + 150, left = np;',
   '  for (var m = 0; m < cap; m++) {',
   '    if (!queue.length) {',
   '      for (var q = 0; q < np; q++) if (aliveNow[q]) queue.push(q);',
@@ -1542,25 +1547,43 @@ var WIN_WORKER_SRC = [
   '    var p = queue.shift(); if (!aliveNow[p]) continue;',
   '    var mv = pick(st, size, np, p, w, job.lpw); if (mv < 0) continue;',
   '    st = I.applyClick(st, size, np, mv);',
-  '    c = counts(st, np); var left = [];',
-  '    for (var k = 0; k < np; k++) { if (aliveNow[k] && !c[k]) { aliveNow[k] = false; if (job.lpw) { res[k] = 1; return res; } } if (aliveNow[k]) left.push(k); }',
-  '    if (left.length === 1) { if (!job.lpw) res[left[0]] = 1; else res[left[0]] = 0; return res; }',
+  '    c = counts(st, np); left = 0;',
+  '    for (var k = 0; k < np; k++) { if (aliveNow[k] && !c[k]) { aliveNow[k] = false; elims.push(k); } if (aliveNow[k]) left++; }',
+  '    if (left <= 1) break;',
+  '    // only the game winner is needed and Last Place Wins is already decided: stop early',
+  '    if (job.lpw && !job.tour && elims.length && !job.lpwSettled) break;',
   '  }',
-  '  var tot = 0; for (var a = 0; a < np; a++) if (aliveNow[a]) tot += c[a];',
-  '  for (var b = 0; b < np; b++) if (aliveNow[b] && tot) res[b] = job.lpw ? (1 / Math.max(1, c[b])) : c[b] / tot;',
-  '  if (job.lpw) { var z = 0; for (var d = 0; d < np; d++) z += res[d]; for (var e2 = 0; e2 < np; e2++) res[e2] = z ? res[e2] / z : 0; }',
-  '  return res;',
+  '  // whoever is still in at the end, weakest first, so the strongest finishes highest',
+  '  var rest = []; for (var a = 0; a < np; a++) if (aliveNow[a]) rest.push(a);',
+  '  rest.sort(function (x, y) { return c[x] - c[y]; });',
+  '  var seq = job.elimOrder.concat(elims, rest), rank = [];',
+  '  for (var z = 0; z < np; z++) rank.push(np);',
+  '  if (!job.lpw) { for (var e = 0; e < seq.length; e++) rank[seq[e]] = np - e; }',
+  '  else {',
+  '    var surv = seq[seq.length - 1], normal = [], forf = [];',
+  '    for (var e3 = 0; e3 < seq.length - 1; e3++) (job.forfeit[seq[e3]] ? forf : normal).push(seq[e3]);',
+  '    normal.concat(forf, [surv]).forEach(function (pl, ix) { rank[pl] = ix + 1; });',
+  '  }',
+  '  var g = [], tw = []; for (var i = 0; i < np; i++) { g.push(rank[i] === 1 ? 1 : 0); tw.push(0); }',
+  '  if (job.tour) {',
+  '    var tot = [], best = job.tour.extraMax, leaders = job.tour.extraMax > -1 ? 0 : 0;',
+  '    for (var i2 = 0; i2 < np; i2++) { tot.push(job.tour.pts[i2] + (job.tour.table[rank[i2] - 1] || 0)); if (tot[i2] > best) best = tot[i2]; }',
+  '    var lead = []; for (var i3 = 0; i3 < np; i3++) if (tot[i3] === best) lead.push(i3);',
+  '    var share = 1 / (lead.length + (job.tour.extraMax === best ? 1 : 0));',
+  '    lead.forEach(function (pl) { tw[pl] = share; });',
+  '  }',
+  '  return { g: g, t: tw };',
   '}',
   'function run(job) {',
   '  var w = job.lpw ? BASE_W.map(function (x) { return -x; }) : BASE_W;',
-  '  var wins = []; for (var i = 0; i < job.np; i++) wins.push(0);',
+  '  var wins = [], twins = []; for (var i = 0; i < job.np; i++) { wins.push(0); twins.push(0); }',
   '  var total = 0, t0 = Date.now(), lastPost = t0;',
   '  (function chunk() {',
   '    if (job.id !== latest) return;',
   '    var end = Date.now() + 35;',
-  '    while (Date.now() < end && total < job.maxRollouts) { var r = rollout(job, w); for (var p = 0; p < job.np; p++) wins[p] += r[p]; total++; }',
+  '    while (Date.now() < end && total < job.maxRollouts) { var r = rollout(job, w); for (var p = 0; p < job.np; p++) { wins[p] += r.g[p]; twins[p] += r.t[p]; } total++; }',
   '    var done = total >= job.maxRollouts || Date.now() - t0 > job.budget;',
-  '    if (done || Date.now() - lastPost > 220) { lastPost = Date.now(); postMessage({ id: job.id, wins: wins, total: total, done: done }); }',
+  '    if (done || Date.now() - lastPost > 220) { lastPost = Date.now(); postMessage({ id: job.id, wins: wins, twins: job.tour ? twins : null, total: total, done: done }); }',
   '    if (!done) setTimeout(chunk, 0);',
   '  })();',
   '}'
@@ -1575,6 +1598,7 @@ function getWinWorker() {
     winWorker.onmessage = function(e) {
       var d = e.data; if (d.id !== winJobId || !d.total) return;
       winChance = d.wins.map(function(w) { return w / d.total; }); winChanceN = d.total;
+      tournChance = d.twins ? d.twins.map(function(w) { return w / d.total; }) : null;
       renderWinBar(); updateWinTags();
     };
     winWorker.onerror = function() { winWorkerFailed = true; winWorker = null; renderWinBar(); };
@@ -1585,8 +1609,8 @@ function getWinWorker() {
 var winLastStart = 0, winThrottle = null;
 function requestWinChance() {
   clearTimeout(winThrottle); winThrottle = null;
-  if (!PREFS.winBar || playgroundMode || !gameStarted || !board || gameIsOver()) { winJobId++; winChance = null; renderWinBar(); return; }
-  if (!allPlaced()) { winJobId++; winChance = null; renderWinBar('Win chances appear once everyone has placed'); return; }
+  if (!PREFS.winBar || playgroundMode || !gameStarted || !board || gameIsOver()) { winJobId++; winChance = null; tournChance = null; renderWinBar(); return; }
+  if (!allPlaced()) { winJobId++; winChance = null; tournChance = null; renderWinBar('Win chances appear once everyone has placed'); return; }
   // Fast games (AIs, Turbo) can move many times a second: start at most one estimate every
   // 0.6s, always for the latest position, and keep showing the last one meanwhile.
   var since = Date.now() - winLastStart;
@@ -1594,9 +1618,13 @@ function requestWinChance() {
   winLastStart = Date.now();
   winJobId++;
   // Last Place Wins: once someone (not a forfeit) is out first, the winner is settled
+  // (in a tournament the rest of the finishing order still matters, so keep simulating)
+  var lpwSettled = false;
   if (lastPlaceWins) {
     var settled = rankedEntries().filter(function(e) { var inf = elimInfo[e.pi]; return !(inf && (inf.isForfeit || inf.isWinner)); });
-    if (settled.length) {
+    lpwSettled = settled.length > 0;
+    if (settled.length && !tournamentActive) {
+      tournChance = null;
       winChance = []; for (var i = 0; i < NUM_PLAYERS; i++) winChance.push(i === settled[0].pi ? 1 : 0);
       winChanceN = 0; renderWinBar(); updateWinTags(); return;
     }
@@ -1605,8 +1633,20 @@ function requestWinChance() {
   var own = [], dots = [];
   for (var r = 0; r < SIZE; r++) for (var c = 0; c < SIZE; c++) { own.push(board[r][c].owner); dots.push(board[r][c].dots); }
   var queue = [turn].concat(turnQueue).filter(function(p) { return alive[p]; });
+  var forfeitFlags = []; for (var f = 0; f < NUM_PLAYERS; f++) forfeitFlags.push(!!(elimInfo[f] && elimInfo[f].isForfeit));
+  var tour = null;
+  if (tournamentActive) {
+    // current standings (this game's points aren't in yet); players from earlier games who
+    // aren't in this one still count, as fixed totals
+    var here = {}, pts = [];
+    for (var ti = 0; ti < NUM_PLAYERS; ti++) { var tid = tournamentIdentity(ti); here[tid] = true; pts.push(tournamentScores[tid] ? tournamentScores[tid].points : 0); }
+    var extraMax = -1;
+    for (var k2 in tournamentScores) if (!here[k2] && tournamentScores[k2].points > extraMax) extraMax = tournamentScores[k2].points;
+    tour = { pts: pts, extraMax: extraMax, table: TOURNAMENT_POINTS };
+  }
   wk.postMessage({ id: winJobId, size: SIZE, np: NUM_PLAYERS, own: own, dots: dots, queue: queue, randomize: !!randomizeEnabled,
-                   lpw: !!lastPlaceWins, budget: SIZE <= 10 ? 1200 : 1800, maxRollouts: 4000 });
+                   lpw: !!lastPlaceWins, lpwSettled: lpwSettled, elimOrder: elimOrder.slice(), forfeit: forfeitFlags, tour: tour,
+                   budget: SIZE <= 10 ? 1200 : 1800, maxRollouts: 4000 });
 }
 
 function renderWinBar(msg) {
@@ -1620,7 +1660,20 @@ function renderWinBar(msg) {
     var pct = winChance[i] * 100, lbl = pct >= 99.5 ? '100%' : pct < 1 ? '<1%' : Math.round(pct) + '%';
     return '<div class="wb-seg" style="flex-basis:' + pct.toFixed(2) + '%;background:' + PC(i).dot + ';color:' + PC(i).dotCol + '" title="' + escHtml(PN(i)) + ': ' + lbl + '">' + (pct >= 9 ? lbl : '') + '</div>';
   }).join('');
-  el.innerHTML = '<div class="wb-cap">' + (lastPlaceWins ? 'Chance to be out first' : 'Win chance') + ' <span class="wb-note">(estimate' + (winChanceN ? ' from ' + winChanceN + ' simulated games' : '') + ')</span></div><div class="wb-track">' + segs + '</div>';
+  el.innerHTML = '<div class="wb-cap">' + (lastPlaceWins ? 'Chance to be out first' : 'Win chance') + ' <span class="wb-note">(estimate' + (winChanceN ? ' from ' + winChanceN + ' simulated games' : '') + ')</span></div><div class="wb-track">' + segs + '</div>' +
+    (tournamentActive && tournChance ? '<div class="wb-cap" style="margin-top:6px;">\ud83c\udfc6 Chance to lead the tournament after this game</div><div class="wb-track">' + winSegs(tournChance) + '</div>' : '');
+}
+function winSegs(ch) {
+  var order = []; for (var i = 0; i < NUM_PLAYERS; i++) if (ch[i] > 0.0005) order.push(i);
+  order.sort(function(a, b) { return ch[b] - ch[a]; });
+  var used = 0; order.forEach(function(i) { used += ch[i]; });
+  var html = order.map(function(i) {
+    var pct = ch[i] * 100, lbl = pct >= 99.5 ? '100%' : pct < 1 ? '<1%' : Math.round(pct) + '%';
+    return '<div class="wb-seg" style="flex-basis:' + pct.toFixed(2) + '%;background:' + PC(i).dot + ';color:' + PC(i).dotCol + '" title="' + escHtml(PN(i)) + ': ' + lbl + '">' + (pct >= 9 ? lbl : '') + '</div>';
+  }).join('');
+  // someone from an earlier game who isn't playing this one could still be on top
+  if (used < 0.995) html += '<div class="wb-seg" style="flex-basis:' + ((1 - used) * 100).toFixed(2) + '%;background:#999;color:#fff" title="Someone not in this game: ' + Math.round((1 - used) * 100) + '%">' + ((1 - used) >= 0.09 ? 'other' : '') + '</div>';
+  return html;
 }
 // Small "Win 42%" under each player's name in the player bar
 function updateWinTags() {
@@ -1636,7 +1689,8 @@ function updateWinTags() {
       badges.appendChild(el);
     }
     var pct = winChance[i] * 100;
-    el.textContent = (lastPlaceWins ? 'Out first ' : 'Win ') + (pct >= 99.5 ? '100%' : pct < 1 ? '<1%' : Math.round(pct) + '%');
+    var fmt = function(v) { v *= 100; return v >= 99.5 ? '100%' : v < 1 ? '<1%' : Math.round(v) + '%'; };
+    el.textContent = (lastPlaceWins ? 'Out first ' : 'Win ') + fmt(winChance[i]) + (tournamentActive && tournChance ? ' \u00b7 \ud83c\udfc6 ' + fmt(tournChance[i]) : '');
   }
 }
 
