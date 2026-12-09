@@ -1084,8 +1084,12 @@
         if (sc > alpha) alpha = sc;
       }
       if (ctx.aborted) break;
+      // Every move loses against perfect replies: don't give up and play anything.
+      // Keep the move the last search without a forced loss liked best (or the best-looking
+      // move if even the shortest search sees the loss): the opponent may still go wrong.
+      if (dScore < -5e8) break;
       best = dBest;
-      if (dScore > 5e8 || dScore < -5e8) break; // forced win / loss found
+      if (dScore > 5e8) break; // forced win found
       // search the previous best first next time
       for (var q = 1; q < lim; q++) if (rootKids[q].idx === best) { var t = rootKids[q]; rootKids.splice(q, 1); rootKids.unshift(t); break; }
     }
@@ -1352,7 +1356,31 @@ function trackPeaks(pc) {
     if (pc.counts[i] > st.peakSquares) st.peakSquares = pc.counts[i];
     if (pc.dotCounts[i] > st.peakDots) st.peakDots = pc.dotCounts[i];
   }
+  // Peak rank: best live-leaderboard position held at any moment (same ordering as the
+  // live leaderboard: most dots first; fewest first in Last Place Wins, after those already out)
+  // starts after the first round (everyone is level before that); a tie counts as the
+  // lower place, so #1 means strictly ahead of everyone still in
+  if (!allPlaced() || roundNum < 1) return;
+  var offset = lastPlaceWins ? elimOrder.length : 0;
+  for (var a = 0; a < NUM_PLAYERS; a++) {
+    if (!alive[a]) continue;
+    var better = 0;
+    for (var o = 0; o < NUM_PLAYERS; o++) {
+      if (o === a || !alive[o]) continue;
+      if (lastPlaceWins ? pc.dotCounts[o] <= pc.dotCounts[a] : pc.dotCounts[o] >= pc.dotCounts[a]) better++;
+    }
+    var rk = offset + better + 1, sa = ps(a);
+    if (!sa.peakRank || rk < sa.peakRank) sa.peakRank = rk;
+  }
 }
+// Peak rank including where they finished
+function peakRankOf(i) {
+  var pr = ps(i).peakRank || 0, fin = 0;
+  rankedEntries().forEach(function(e) { if (e.pi === i) fin = e.rank; });
+  if (fin && (!pr || fin < pr)) pr = fin;
+  return pr;
+}
+function rankLabel(r) { return r === 1 ? '\ud83e\udd47' : r === 2 ? '\ud83e\udd48' : r === 3 ? '\ud83e\udd49' : r ? '#' + r : '\u2014'; }
 function fmtDuration(ms) {
   var sec = Math.max(0, Math.round(ms / 1000)), m = Math.floor(sec / 60);
   return m ? m + 'm ' + (sec % 60) + 's' : sec + 's';
@@ -1381,12 +1409,12 @@ function gameStatsHtml() {
   for (var i = 0; i < NUM_PLAYERS; i++) if (order.indexOf(i) < 0) order.push(i);
   html += '<div class="stats-wrap"><table class="stats-table"><thead><tr><th>Player</th><th title="Moves made">Moves</th><th title="Explosions caused">💥</th>' +
     '<th title="Squares captured from others">Captured</th><th title="Players knocked out">KOs</th><th title="Most squares held at once">Peak ■</th>' +
-    '<th title="Most dots held at once">Peak ●</th><th title="Biggest chain in one move">Best chain</th><th title="Round knocked out">Out</th></tr></thead><tbody>';
+    '<th title="Most dots held at once">Peak ●</th><th title="Best live-leaderboard position reached during the game">Peak rank</th><th title="Biggest chain in one move">Best chain</th><th title="Round knocked out">Out</th></tr></thead><tbody>';
   order.forEach(function(i) {
     var st = ps(i), inf = elimInfo[i];
     var out = (inf && !inf.isWinner) ? (inf.isForfeit ? 'forfeit' : 'R' + inf.round) : '—';
     html += '<tr><td><span class="lb-pip" style="display:inline-block;background:' + PC(i).dot + '"></span> ' + escHtml(PN(i)) + '</td><td>' + st.moves + '</td><td>' + st.explosions + '</td><td>' + st.captured +
-      '</td><td>' + (killCounts[i] || 0) + '</td><td>' + st.peakSquares + '</td><td>' + st.peakDots + '</td><td>' + st.bestChain + '</td><td>' + out + '</td></tr>';
+      '</td><td>' + (killCounts[i] || 0) + '</td><td>' + st.peakSquares + '</td><td>' + st.peakDots + '</td><td>' + rankLabel(peakRankOf(i)) + '</td><td>' + st.bestChain + '</td><td>' + out + '</td></tr>';
   });
   html += '</tbody></table></div>';
   return html + '</div>';
@@ -1414,6 +1442,8 @@ function recordLifetime(winner) {
     r.kills += killCounts[i] || 0; r.explosions += st.explosions; r.captured += st.captured; r.moves += st.moves;
     r.bestChain = Math.max(r.bestChain, st.bestChain);
     r.bestPlace = r.bestPlace ? Math.min(r.bestPlace, rank) : rank;
+    var pk = peakRankOf(i);
+    if (pk) { r.bestPeak = r.bestPeak ? Math.min(r.bestPeak, pk) : pk; if (pk === 1) r.led = (r.led || 0) + 1; }
     r.placeSum += rank;
     r.lastPlayed = Date.now();
     L.names[name] = r;
@@ -1428,7 +1458,8 @@ function renderStatsPanel() {
   var L = loadLifetime(), names = L.names || {};
   var rows = Object.keys(names).map(function(n) { var r = names[n]; r.name = n; r.rate = r.games ? r.wins / r.games : 0; r.avg = r.games ? r.placeSum / r.games : 0; return r; });
   var keyFns = { wins: function(r) { return -r.wins * 1000 - r.rate; }, rate: function(r) { return -r.rate * 1000 - r.games; }, games: function(r) { return -r.games; },
-    kills: function(r) { return -r.kills; }, chain: function(r) { return -r.bestChain; }, avg: function(r) { return r.avg || 99; } };
+    kills: function(r) { return -r.kills; }, chain: function(r) { return -r.bestChain; }, avg: function(r) { return r.avg || 99; },
+    peak: function(r) { return r.bestPeak || 99; }, led: function(r) { return -(r.led || 0); } };
   rows.sort(function(a, b) { return keyFns[statsSort](a) - keyFns[statsSort](b); });
   var h = '<div class="win-stats" style="text-align:center;">' + (L.games || 0) + ' game' + (L.games === 1 ? '' : 's') + ' played · ⏱ ' + fmtDuration(L.timePlayed || 0) +
     ' · 💥 ' + (L.explosions || 0) + ' explosions' +
@@ -1437,10 +1468,11 @@ function renderStatsPanel() {
   else {
     var th = function(k, label, title) { return '<th class="sortable' + (statsSort === k ? ' on' : '') + '" title="' + title + '" onclick="statsSort=\'' + k + '\';renderStatsPanel()">' + label + '</th>'; };
     h += '<div class="stats-wrap"><table class="stats-table"><thead><tr><th>Player</th>' + th('games', 'Games', 'Games played') + th('wins', 'Wins', 'Wins') + th('rate', 'Win %', 'Win rate') +
-      th('avg', 'Avg place', 'Average finishing place') + th('kills', 'KOs', 'Knockouts') + '<th title="Squares captured">Captured</th>' + th('chain', 'Best chain', 'Biggest chain reaction') + '</tr></thead><tbody>';
+      th('avg', 'Avg place', 'Average finishing place') + '<th title="Best finishing place">Best finish</th>' + th('peak', 'Peak rank', 'Best live-leaderboard position ever reached') +
+      th('led', 'Games led', 'Games where they were #1 at some point') + th('kills', 'KOs', 'Knockouts') + '<th title="Squares captured">Captured</th>' + th('chain', 'Best chain', 'Biggest chain reaction') + '</tr></thead><tbody>';
     rows.forEach(function(r) {
       h += '<tr><td>' + escHtml(r.name) + '</td><td>' + r.games + '</td><td>' + r.wins + '</td><td>' + Math.round(r.rate * 100) + '%</td><td>' + (r.avg ? r.avg.toFixed(1) : '—') +
-        '</td><td>' + r.kills + '</td><td>' + r.captured + '</td><td>' + r.bestChain + '</td></tr>';
+        '</td><td>' + rankLabel(r.bestPlace) + '</td><td>' + rankLabel(r.bestPeak) + '</td><td>' + (r.led || 0) + '</td><td>' + r.kills + '</td><td>' + r.captured + '</td><td>' + r.bestChain + '</td></tr>';
     });
     h += '</tbody></table></div><div style="font-size:11px;opacity:0.55;text-align:center;margin-top:4px;">Tap a column to sort · stats are kept in this browser</div>';
   }
