@@ -663,6 +663,19 @@
   .theme-sw span { width: 14px; height: 14px; border-radius: 4px; box-shadow: 0 1px 2px rgba(0,0,0,0.25); }
   .win-stats { font-size: 12px; color: #8a6a5a; margin: 0.2rem 0 0.6rem; line-height: 1.6; }
   #settings-btn { padding: 5px 9px; }
+
+  /* stats */
+  .awards { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 12px; margin-top: 6px; font-size: 11.5px; }
+  .award { white-space: nowrap; }
+  .stats-wrap { overflow-x: auto; margin-top: 8px; -webkit-overflow-scrolling: touch; }
+  .stats-table { border-collapse: collapse; width: 100%; font-size: 11.5px; color: var(--text-dark); text-align: center; }
+  .stats-table th { font-weight: 700; font-size: 10.5px; opacity: 0.7; padding: 4px 6px; border-bottom: 1px solid #eadfd8; white-space: nowrap; }
+  .stats-table td { padding: 4px 6px; border-bottom: 1px solid #f3ece8; white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .stats-table td:first-child, .stats-table th:first-child { text-align: left; }
+  .stats-table tbody tr:first-child td { font-weight: 700; }
+  .stats-table th.sortable { cursor: pointer; }
+  .stats-table th.on { opacity: 1; text-decoration: underline; text-underline-offset: 3px; }
+  .win-card { max-width: min(640px, 94vw); }
 </style>
 </head>
 <body>
@@ -679,6 +692,7 @@
     <button class="main-btn btn-online" onclick="goOnlinePanel('ol-join')" style="background:#4db6ac;">Join Room</button>
   </div>
   <button class="help-link" onclick="showOLPanel('ol-help')">How to play</button>
+  <button class="help-link" onclick="openStats()" style="margin-left:12px;">📊 Stats</button>
   <div class="demo-wrap">
     <div class="demo-grid" id="demo-grid" style="grid-template-columns:repeat(5,44px);"></div>
   </div>
@@ -741,6 +755,7 @@
         <div class="win-sub">All opponents eliminated</div>
         <button class="btn" id="play-again-btn" onclick="playAgain()">Play again</button>
         <button class="btn" id="change-setup-btn" onclick="changeLocalSetup()" style="display:none;background:#eee;color:var(--text-dark);">Change players</button>
+        <button class="btn" onclick="openStats()" style="background:#eee;color:var(--text-dark);">📊 All-time</button>
       </div>
     </div>
   </div>
@@ -1286,7 +1301,7 @@ function renderSettingsPanel() {
     l.appendChild(cb); l.appendChild(document.createTextNode(' ' + o[1])); tg.appendChild(l);
   });
   var kr = section('Keyboard shortcuts');
-  kr.innerHTML = '<div class="set-keys"><b>Enter</b> / <b>R</b> play again &nbsp; <b>Esc</b> close window &nbsp; <b>S</b> settings &nbsp; <b>?</b> how to play</div>';
+  kr.innerHTML = '<div class="set-keys"><b>Enter</b> / <b>R</b> play again &nbsp; <b>Esc</b> close window &nbsp; <b>S</b> settings &nbsp; <b>T</b> stats &nbsp; <b>?</b> how to play</div>';
 }
 
 // ---- Sound effects (generated, no files) ----
@@ -1316,13 +1331,122 @@ function markLastMove(r, c) {
   var prev = lastMoveCell; lastMoveCell = { r: r, c: c };
   if (prev && board[prev.r] && board[prev.r][prev.c]) updateCell(prev.r, prev.c);
   moveExplosions = 0;
+  if (!playgroundMode && turn >= 0) ps(turn).moves++;
   playSound('place');
 }
+// ---- Per-game stats (every client tracks them itself, so online games agree) ----
+var pstats = [];        // per player: moves, explosions, captured, peakSquares, peakDots, bestChain
+var gameStartTs = 0, totalExplosions = 0, gameRecorded = false;
+function resetGameStats() {
+  pstats = [];
+  for (var i = 0; i < NUM_PLAYERS; i++) pstats.push({ moves: 0, explosions: 0, captured: 0, peakSquares: 0, peakDots: 0, bestChain: 0 });
+  gameStartTs = Date.now(); totalExplosions = 0; gameRecorded = false;
+}
+function ps(i) { return pstats[i] || (pstats[i] = { moves: 0, explosions: 0, captured: 0, peakSquares: 0, peakDots: 0, bestChain: 0 }); }
+function trackPeaks(pc) {
+  for (var i = 0; i < NUM_PLAYERS; i++) {
+    var st = ps(i);
+    if (pc.counts[i] > st.peakSquares) st.peakSquares = pc.counts[i];
+    if (pc.dotCounts[i] > st.peakDots) st.peakDots = pc.dotCounts[i];
+  }
+}
+function fmtDuration(ms) {
+  var sec = Math.max(0, Math.round(ms / 1000)), m = Math.floor(sec / 60);
+  return m ? m + 'm ' + (sec % 60) + 's' : sec + 's';
+}
 function gameStatsHtml() {
-  var parts = ['Rounds: ' + roundNum, 'Moves: ' + moveNum];
-  var html = '<div class="win-stats">' + parts.join(' \u00b7 ');
-  if (bestChain.n > 0 && bestChain.p >= 0) html += '<br>\ud83d\udca5 Biggest chain reaction: <b>' + bestChain.n + '</b> explosion' + (bestChain.n === 1 ? '' : 's') + ' by <b style="color:' + PC(bestChain.p).dot + '">' + escHtml(PN(bestChain.p)) + '</b>';
+  var parts = ['⏱ ' + fmtDuration(Date.now() - gameStartTs), 'Rounds: ' + roundNum, 'Moves: ' + moveNum, '💥 ' + totalExplosions + ' explosions'];
+  var html = '<div class="win-stats">' + parts.join(' · ');
+  if (bestChain.n > 0 && bestChain.p >= 0) html += '<br>Biggest chain reaction: <b>' + bestChain.n + '</b> explosion' + (bestChain.n === 1 ? '' : 's') + ' by <b style="color:' + PC(bestChain.p).dot + '">' + escHtml(PN(bestChain.p)) + '</b>';
+  // Awards
+  var award = function(icon, label, val, fmt) {
+    var best = -1, who = [];
+    for (var i = 0; i < NUM_PLAYERS; i++) { var v = val(i); if (v > best) { best = v; who = [i]; } else if (v === best) who.push(i); }
+    if (best <= 0 || who.length === NUM_PLAYERS) return '';
+    return '<span class="award">' + icon + ' ' + label + ': <b>' + who.map(function(i) { return '<span style="color:' + PC(i).dot + '">' + escHtml(PN(i)) + '</span>'; }).join(', ') + '</b> (' + fmt(best) + ')</span>';
+  };
+  var awards = [
+    award('🎯', 'Most captures', function(i) { return ps(i).captured; }, function(v) { return v + ' squares'; }),
+    award('⚔️', 'Most knockouts', function(i) { return killCounts[i] || 0; }, function(v) { return v; }),
+    award('💣', 'Most explosions', function(i) { return ps(i).explosions; }, function(v) { return v; }),
+    award('🗺️', 'Biggest empire', function(i) { return ps(i).peakSquares; }, function(v) { return v + ' squares'; })
+  ].filter(Boolean);
+  if (awards.length) html += '<div class="awards">' + awards.join('') + '</div>';
+  // Per-player table, in finishing order
+  var ents = rankedEntries();
+  var order = ents.map(function(e) { return e.pi; });
+  for (var i = 0; i < NUM_PLAYERS; i++) if (order.indexOf(i) < 0) order.push(i);
+  html += '<div class="stats-wrap"><table class="stats-table"><thead><tr><th>Player</th><th title="Moves made">Moves</th><th title="Explosions caused">💥</th>' +
+    '<th title="Squares captured from others">Captured</th><th title="Players knocked out">KOs</th><th title="Most squares held at once">Peak ■</th>' +
+    '<th title="Most dots held at once">Peak ●</th><th title="Biggest chain in one move">Best chain</th><th title="Round knocked out">Out</th></tr></thead><tbody>';
+  order.forEach(function(i) {
+    var st = ps(i), inf = elimInfo[i];
+    var out = (inf && !inf.isWinner) ? (inf.isForfeit ? 'forfeit' : 'R' + inf.round) : '—';
+    html += '<tr><td><span class="lb-pip" style="display:inline-block;background:' + PC(i).dot + '"></span> ' + escHtml(PN(i)) + '</td><td>' + st.moves + '</td><td>' + st.explosions + '</td><td>' + st.captured +
+      '</td><td>' + (killCounts[i] || 0) + '</td><td>' + st.peakSquares + '</td><td>' + st.peakDots + '</td><td>' + st.bestChain + '</td><td>' + out + '</td></tr>';
+  });
+  html += '</tbody></table></div>';
   return html + '</div>';
+}
+
+// ---- All-time stats (this browser) ----
+// Humans are recorded by name in local games; online, only you are recorded.
+function loadLifetime() { try { return JSON.parse(localStorage.getItem('cr-lifetime')) || {}; } catch (e) { return {}; } }
+function recordLifetime(winner) {
+  if (gameRecorded || playgroundMode) return;
+  gameRecorded = true;
+  if (gameMode === 'online' && (mySlot < 0 || isSpectator)) return; // just watching: nothing to record
+  var L = loadLifetime(); L.names = L.names || {}; L.games = (L.games || 0) + 1;
+  L.explosions = (L.explosions || 0) + totalExplosions;
+  L.timePlayed = (L.timePlayed || 0) + (Date.now() - gameStartTs);
+  if (!L.bestChain || bestChain.n > L.bestChain.n) { if (bestChain.n > 0 && bestChain.p >= 0) L.bestChain = { n: bestChain.n, name: PN(bestChain.p) }; }
+  var rankOf = {}; rankedEntries().forEach(function(e) { rankOf[e.pi] = e.rank; });
+  for (var i = 0; i < NUM_PLAYERS; i++) {
+    if (isAI(i)) continue;
+    if (gameMode === 'online' && i !== mySlot) continue;
+    var name = PN(i); if (!name) continue;
+    var r = L.names[name] || { games: 0, wins: 0, kills: 0, explosions: 0, captured: 0, moves: 0, bestChain: 0, bestPlace: 0, placeSum: 0 };
+    var st = ps(i), rank = rankOf[i] || NUM_PLAYERS;
+    r.games++; if (i === winner) r.wins++;
+    r.kills += killCounts[i] || 0; r.explosions += st.explosions; r.captured += st.captured; r.moves += st.moves;
+    r.bestChain = Math.max(r.bestChain, st.bestChain);
+    r.bestPlace = r.bestPlace ? Math.min(r.bestPlace, rank) : rank;
+    r.placeSum += rank;
+    r.lastPlayed = Date.now();
+    L.names[name] = r;
+  }
+  try { localStorage.setItem('cr-lifetime', JSON.stringify(L)); } catch (e) {}
+}
+var statsSort = 'wins';
+function openStats() { setDisplay('stats-panel', ''); renderStatsPanel(); }
+function closeStats() { setDisplay('stats-panel', 'none'); }
+function renderStatsPanel() {
+  var body = $('stats-body'); if (!body) return;
+  var L = loadLifetime(), names = L.names || {};
+  var rows = Object.keys(names).map(function(n) { var r = names[n]; r.name = n; r.rate = r.games ? r.wins / r.games : 0; r.avg = r.games ? r.placeSum / r.games : 0; return r; });
+  var keyFns = { wins: function(r) { return -r.wins * 1000 - r.rate; }, rate: function(r) { return -r.rate * 1000 - r.games; }, games: function(r) { return -r.games; },
+    kills: function(r) { return -r.kills; }, chain: function(r) { return -r.bestChain; }, avg: function(r) { return r.avg || 99; } };
+  rows.sort(function(a, b) { return keyFns[statsSort](a) - keyFns[statsSort](b); });
+  var h = '<div class="win-stats" style="text-align:center;">' + (L.games || 0) + ' game' + (L.games === 1 ? '' : 's') + ' played · ⏱ ' + fmtDuration(L.timePlayed || 0) +
+    ' · 💥 ' + (L.explosions || 0) + ' explosions' +
+    (L.bestChain ? '<br>Record chain reaction: <b>' + L.bestChain.n + '</b> by <b>' + escHtml(L.bestChain.name) + '</b>' : '') + '</div>';
+  if (!rows.length) h += '<div style="text-align:center;opacity:0.6;font-size:13px;margin:1rem 0;">No finished games yet — play one!</div>';
+  else {
+    var th = function(k, label, title) { return '<th class="sortable' + (statsSort === k ? ' on' : '') + '" title="' + title + '" onclick="statsSort=\'' + k + '\';renderStatsPanel()">' + label + '</th>'; };
+    h += '<div class="stats-wrap"><table class="stats-table"><thead><tr><th>Player</th>' + th('games', 'Games', 'Games played') + th('wins', 'Wins', 'Wins') + th('rate', 'Win %', 'Win rate') +
+      th('avg', 'Avg place', 'Average finishing place') + th('kills', 'KOs', 'Knockouts') + '<th title="Squares captured">Captured</th>' + th('chain', 'Best chain', 'Biggest chain reaction') + '</tr></thead><tbody>';
+    rows.forEach(function(r) {
+      h += '<tr><td>' + escHtml(r.name) + '</td><td>' + r.games + '</td><td>' + r.wins + '</td><td>' + Math.round(r.rate * 100) + '%</td><td>' + (r.avg ? r.avg.toFixed(1) : '—') +
+        '</td><td>' + r.kills + '</td><td>' + r.captured + '</td><td>' + r.bestChain + '</td></tr>';
+    });
+    h += '</tbody></table></div><div style="font-size:11px;opacity:0.55;text-align:center;margin-top:4px;">Tap a column to sort · stats are kept in this browser</div>';
+  }
+  body.innerHTML = h;
+}
+function resetLifetimeStats() {
+  if (!confirm('Reset all-time stats on this browser?')) return;
+  try { localStorage.removeItem('cr-lifetime'); } catch (e) {}
+  renderStatsPanel();
 }
 
 function gameIsOver() { var ov = $('overlay'); return !!(ov && ov.style.display === 'flex'); }
@@ -1362,6 +1486,7 @@ document.addEventListener('keydown', function(e) {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
   var vis = function(id) { var el = $(id); return el && el.style.display !== 'none'; };
   if (e.key === 'Escape') {
+    if (vis('stats-panel')) return closeStats();
     if (vis('settings-panel')) return closeSettings();
     if (vis('cp-panel')) return cancelColourPicker();
     if (vis('ol-help')) return hideOLPanels();
@@ -1372,6 +1497,7 @@ document.addEventListener('keydown', function(e) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
   if (e.key === 's' || e.key === 'S') return vis('settings-panel') ? closeSettings() : openSettings();
   if (e.key === '?') return showOLPanel('ol-help');
+  if (e.key === 't' || e.key === 'T') return vis('stats-panel') ? closeStats() : openStats();
   if ((e.key === 'Enter' || e.key === 'r' || e.key === 'R') && gameIsOver()) {
     var pa = $('play-again-btn'); if (pa && !pa.disabled && (gameMode !== 'online' || isHost)) { e.preventDefault(); playAgain(); }
   }
@@ -2106,6 +2232,7 @@ function initBoard() {
   placed = []; alive = []; elimOrder = []; elimInfo = {}; killCounts = []; lpwAnnounced = false;
   roundNum = 0; moveNum = 0;
   lastMoveCell = null; bestChain = { n: 0, p: -1 }; moveExplosions = 0;
+  resetGameStats();
   for (var i = 0; i < NUM_PLAYERS; i++) { placed.push(false); alive.push(true); killCounts.push(0); }
   animating = false;
   gameGeneration++;
@@ -2836,6 +2963,7 @@ function renderPlayerBar() {
 }
 
 function updateCounts() {
+  if (gameStarted && !playgroundMode && board) { try { trackPeaks(getPlayerCounts()); } catch (e) {} }
   if (gameStarted && !playgroundMode && board && document.getElementById('side-lb-list')) { try { renderSideLB(); } catch (e) {} }
   if (sortByDots) {
     // Re-render but with classes applied immediately
@@ -3172,6 +3300,11 @@ function processExplosions(done, _depth) {
   if (toExplode.length === 0) { updateCounts(); done(); return; }
   animating = true;
   moveExplosions += toExplode.length;
+  if (!playgroundMode) {
+    totalExplosions += toExplode.length;
+    ps(turn).explosions += toExplode.length;
+    if (moveExplosions > ps(turn).bestChain) ps(turn).bestChain = moveExplosions;
+  }
   if (moveExplosions > bestChain.n && !playgroundMode) bestChain = { n: moveExplosions, p: turn };
   playSound('pop', _depth);
   for (var i = 0; i < toExplode.length; i++) {
@@ -3187,6 +3320,8 @@ function processExplosions(done, _depth) {
     if (board[r][c].dots <= 0) { board[r][c].dots = 0; board[r][c].owner = -1; }
     for (var j = 0; j < neighbors.length; j++) {
       animateExplosion(r, c, neighbors[j][0], neighbors[j][1], PC(owner).dotCol);
+      var prevOwner = board[neighbors[j][0]][neighbors[j][1]].owner;
+      if (prevOwner >= 0 && prevOwner !== owner && owner >= 0 && !playgroundMode) ps(owner).captured++;
       board[neighbors[j][0]][neighbors[j][1]].owner = owner;
       board[neighbors[j][0]][neighbors[j][1]].dots++;
     }
@@ -3286,6 +3421,7 @@ function showWin(p) {
   lb += '</div>';
   sub.innerHTML = lb + gameStatsHtml();
   playSound('win');
+  recordLifetime(p);
   var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
   var oldWL = $('win-waitlist'); if (oldWL) oldWL.remove();
   var paBtn = document.getElementById('play-again-btn');
@@ -4573,6 +4709,7 @@ function olShowWin(p) {
   lb += '</div>';
   sub.innerHTML = lb + gameStatsHtml();
   playSound('win');
+  recordLifetime(p);
   // Remove old host settings
   var oldS = document.querySelector('.win-host-settings'); if (oldS) oldS.remove();
   setDisplay('change-setup-btn', 'none');
@@ -6556,6 +6693,17 @@ function loadMainPublicRooms() {
     <div class="ol-info" id="ol-cp-wait" style="margin-top:0.6rem;display:none;"></div>
     <div style="margin-top:0.6rem;">
       <button class="mbtn primary" id="ol-cp-start" onclick="olConfirmColours()" style="display:none;">Waiting…</button>
+    </div>
+  </div>
+</div>
+
+<div class="ol-panel" id="stats-panel" style="display:none;z-index:120;" onclick="if(event.target===this)closeStats()">
+  <div class="ol-card" style="max-width:620px;">
+    <h2>📊 All-time stats</h2>
+    <div id="stats-body"></div>
+    <div style="margin-top:0.8rem;">
+      <button class="mbtn primary" onclick="closeStats()">Done</button>
+      <button class="mbtn secondary" onclick="resetLifetimeStats()">Reset</button>
     </div>
   </div>
 </div>
