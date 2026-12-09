@@ -1356,11 +1356,15 @@ function trackPeaks(pc) {
     if (pc.counts[i] > st.peakSquares) st.peakSquares = pc.counts[i];
     if (pc.dotCounts[i] > st.peakDots) st.peakDots = pc.dotCounts[i];
   }
-  // Peak rank: best live-leaderboard position held at any moment (same ordering as the
-  // live leaderboard: most dots first; fewest first in Last Place Wins, after those already out)
-  // starts after the first round (everyone is level before that); a tie counts as the
-  // lower place, so #1 means strictly ahead of everyone still in
-  if (!allPlaced() || roundNum < 1) return;
+}
+// Peak rank: best live-leaderboard position (most dots first; fewest first in Last Place
+// Wins, after those already out). Only checked when a round has just finished, from round
+// PEAK_RANK_FROM on, so everyone has had the same number of turns: checking mid-round would
+// hand #1 to whoever happens to move first. A tie counts as the lower place.
+var PEAK_RANK_FROM = 3;
+function samplePeakRank() {
+  if (!board || playgroundMode || !allPlaced() || roundNum < PEAK_RANK_FROM) return;
+  var pc = getPlayerCounts();
   var offset = lastPlaceWins ? elimOrder.length : 0;
   for (var a = 0; a < NUM_PLAYERS; a++) {
     if (!alive[a]) continue;
@@ -1409,7 +1413,7 @@ function gameStatsHtml() {
   for (var i = 0; i < NUM_PLAYERS; i++) if (order.indexOf(i) < 0) order.push(i);
   html += '<div class="stats-wrap"><table class="stats-table"><thead><tr><th>Player</th><th title="Moves made">Moves</th><th title="Explosions caused">💥</th>' +
     '<th title="Squares captured from others">Captured</th><th title="Players knocked out">KOs</th><th title="Most squares held at once">Peak ■</th>' +
-    '<th title="Most dots held at once">Peak ●</th><th title="Best live-leaderboard position reached during the game">Peak rank</th><th title="Biggest chain in one move">Best chain</th><th title="Round knocked out">Out</th></tr></thead><tbody>';
+    '<th title="Most dots held at once">Peak ●</th><th title="Best leaderboard position at the end of any round (from round 3), or where they finished">Peak rank</th><th title="Biggest chain in one move">Best chain</th><th title="Round knocked out">Out</th></tr></thead><tbody>';
   order.forEach(function(i) {
     var st = ps(i), inf = elimInfo[i];
     var out = (inf && !inf.isWinner) ? (inf.isForfeit ? 'forfeit' : 'R' + inf.round) : '—';
@@ -2280,6 +2284,7 @@ function initBoard() {
 // on, every round gets a fresh shuffle. The shuffle is seeded from orderSeed + roundNum,
 // so every client in an online game computes the same order on its own.
 function buildTurnQueue() {
+  try { samplePeakRank(); } catch (e) {}
   turnQueue = [];
   for (var i = 0; i < NUM_PLAYERS; i++) {
     if (alive[i]) turnQueue.push(i);
