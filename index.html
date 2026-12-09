@@ -484,10 +484,14 @@
   }
 
   @media (max-width: 600px) {
+    /* leave room for the fixed username bar so it doesn't cover the title, and
+       start it to the right of the fixed "← Menu" button instead of on top of it */
+    body { padding-top: 3.4rem; }
     .username-bar {
-      left: 8px; right: 8px; top: 8px; flex-wrap: wrap; justify-content: flex-end;
-      padding: 5px 10px; gap: 5px; max-width: calc(100vw - 16px);
+      left: 92px; right: 8px; top: 8px; flex-wrap: nowrap; justify-content: flex-end;
+      padding: 5px 8px; gap: 5px; max-width: calc(100vw - 100px);
     }
+    .username-bar .ub-long { display: none; }
     .username-bar input { width: 90px; font-size: 12px; padding: 4px 8px; }
     .username-bar .set-btn { padding: 4px 8px; font-size: 11px; }
     .username-bar .uname-display { font-size: 12px; max-width: 90px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -552,7 +556,7 @@
 <div class="online-info" id="online-info" style="display:none;"></div>
 
 <div class="row sort-btn">
-  <button class="btn" id="forfeit-btn" onclick="forfeit()" style="margin-left:4px;background:rgba(239,123,123,0.3);">Forfeit</button>
+  <button class="btn" id="forfeit-btn" onclick="forfeit()" style="display:none;margin-left:4px;background:#c94f4f;color:#fff;">Forfeit</button>
 </div>
 <div class="player-bar" id="player-bar"></div>
 <div class="turn-label" id="turn-label"></div>
@@ -633,7 +637,6 @@
       <input type="checkbox" id="cp-lastplace-mode" style="display:none;">
       <input type="checkbox" id="cp-randomize-order" style="display:none;">
       <input type="checkbox" id="cp-tournament-mode" style="display:none;">
-    </div>
     </div>
   </div>
 </div>
@@ -1240,7 +1243,22 @@ var isAIPlayer = []; // per-player AI flag, survives shuffling
 var randomizeEnabled = false;
 var turnQueue = [];
 var currentRoundOrder = [];
-var matchOrder = []; // shuffled once per match, reused every round
+var matchOrder = []; // kept for older sync payloads; turn order is now built per round by buildTurnQueue()
+// Seed for the per-round random turn order. Every client in an online game gets the
+// same seed from the host, so they all shuffle each round into the same order without
+// having to send the order over the network (which used to race with move messages).
+var orderSeed = 0;
+function newOrderSeed() { return Math.floor(Math.random() * 0x7fffffff); }
+function seededRandom(seed) {
+  var a = seed >>> 0;
+  return function() {
+    a = (a + 0x6D2B79F5) >>> 0;
+    var t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
 
 // ======== TOURNAMENT MODE ========
 var tournamentActive = false;
@@ -1314,7 +1332,7 @@ function renderTournamentStandings(container) {
   var endBtn = document.createElement('button');
   endBtn.className = 'btn';
   endBtn.textContent = 'End Tournament';
-  endBtn.style.cssText = 'margin-top:8px;width:100%;padding:6px;font-size:11px;background:rgba(0,0,0,0.08);';
+  endBtn.style.cssText = 'margin-top:8px;width:100%;padding:6px;font-size:11px;background:rgba(0,0,0,0.08);color:var(--text-dark);';
   if (gameMode === 'online' && !isHost) {
     endBtn.disabled = true;
     endBtn.style.opacity = '0.4';
@@ -1375,7 +1393,7 @@ function renderSideTournamentLB() {
     var medal = i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : '#' + (i + 1);
     row.innerHTML = '<span class="st-rank">' + medal + '</span>' +
       '<span class="st-pip" style="background:' + (entries[i].data.color || '#999') + ';"></span>' +
-      '<span class="st-name">' + entries[i].id + '</span>' +
+      '<span class="st-name">' + escHtml(entries[i].id) + '</span>' +
       '<span class="st-pts">' + entries[i].data.points + '</span>';
     list.appendChild(row);
   }
@@ -1396,13 +1414,14 @@ var smartassState = (window.SmartassAI && window.SmartassAI.pickMove) ? 'ready' 
 function ensureSmartassLoaded() {}
 function smartassReady() { ensureSmartassLoaded(); return smartassState === 'ready'; }
 function smartassInfo(me) {
-  var order = [], list = (matchOrder && matchOrder.length) ? matchOrder : null;
-  if (!list) { list = []; for (var i = 0; i < NUM_PLAYERS; i++) list.push(i); }
-  var idx = list.indexOf(me);
-  for (var k = 1; k < list.length; k++) {
-    var q = list[((idx < 0 ? 0 : idx) + k) % list.length];
-    if (q !== me && alive[q]) order.push(q);
-  }
+  // Players who move after me: the rest of this round's queue, then everyone else
+  // still alive (next round's order isn't known yet when turn order is randomized).
+  var order = [], seen = {};
+  seen[me] = true;
+  (turnQueue || []).concat(currentRoundOrder || []).forEach(function(q) {
+    if (!seen[q] && alive[q]) { seen[q] = true; order.push(q); }
+  });
+  for (var i = 0; i < NUM_PLAYERS; i++) if (!seen[i] && alive[i]) order.push(i);
   return { numPlayers: NUM_PLAYERS, alive: alive, order: order, lose: lastPlaceWins };
 }
 function smartassPlacement(legal) {
@@ -1455,7 +1474,7 @@ function renderMixUI(containerId, count, onChange) {
   var lab = document.createElement('label');
   lab.style.cssText = 'font-size:12px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:6px;justify-content:center;margin:2px 0 4px;';
   var cb = document.createElement('input'); cb.type = 'checkbox'; cb.checked = AI_MIX.on;
-  cb.onchange = function() { AI_MIX.on = cb.checked; renderMixUI(containerId, count, onChange); if (onChange) onChange(); };
+  cb.onchange = function() { if (onChange) onChange(); AI_MIX.on = cb.checked; renderMixUI(containerId, count, onChange); };
   lab.appendChild(cb); lab.appendChild(document.createTextNode('Mix & match (choose how many of each)'));
   c.appendChild(lab);
   if (!AI_MIX.on) return;
@@ -1470,8 +1489,8 @@ function renderMixUI(containerId, count, onChange) {
     var num = document.createElement('span'); num.textContent = AI_MIX.counts[d] || 0; num.style.cssText = 'min-width:18px;text-align:center;font-weight:700;';
     var plus = document.createElement('button'); plus.className = 'btn'; plus.textContent = '+'; plus.style.cssText = 'padding:1px 8px;min-width:0;';
     minus.disabled = !(AI_MIX.counts[d] > 0); plus.disabled = total >= count;
-    minus.onclick = function() { AI_MIX.counts[d] = Math.max(0, (AI_MIX.counts[d] || 0) - 1); renderMixUI(containerId, count, onChange); };
-    plus.onclick = function() { if (aiMixTotal() >= count) return; AI_MIX.counts[d] = (AI_MIX.counts[d] || 0) + 1; if (d === 'smartass') ensureSmartassLoaded(); renderMixUI(containerId, count, onChange); };
+    minus.onclick = function() { if (onChange) onChange(); AI_MIX.counts[d] = Math.max(0, (AI_MIX.counts[d] || 0) - 1); renderMixUI(containerId, count, onChange); };
+    plus.onclick = function() { if (aiMixTotal() >= count) return; if (onChange) onChange(); AI_MIX.counts[d] = (AI_MIX.counts[d] || 0) + 1; if (d === 'smartass') ensureSmartassLoaded(); renderMixUI(containerId, count, onChange); };
     wrap.appendChild(name); wrap.appendChild(minus); wrap.appendChild(num); wrap.appendChild(plus);
     grid.appendChild(wrap);
   });
@@ -1492,7 +1511,7 @@ function buildDifficultyButtons() {
     b.className = 'btn' + (d === AI_DIFFICULTY ? ' active' : '');
     b.textContent = AI_DIFFICULTY_LABELS[d];
     (function(dd) {
-      b.onclick = function() { AI_DIFFICULTY = dd; if (dd === 'smartass') ensureSmartassLoaded(); buildDifficultyButtons(); };
+      b.onclick = function() { cancelLocalGameForSettings(); AI_DIFFICULTY = dd; if (dd === 'smartass') ensureSmartassLoaded(); buildDifficultyButtons(); };
     })(d);
     c.appendChild(b);
   }
@@ -1698,6 +1717,7 @@ function buildPlayerButtons() {
     b.textContent = i;
     (function(n) {
       b.onclick = function() {
+        cancelLocalGameForSettings();
         NUM_HUMANS = n; NUM_PLAYERS = NUM_HUMANS + NUM_AIS;
         if (NUM_PLAYERS < 2) { NUM_AIS = 2 - NUM_HUMANS; NUM_PLAYERS = 2; }
         buildPlayerButtons(); buildAIButtons();
@@ -1718,6 +1738,7 @@ function buildAIButtons() {
     b.textContent = i;
     (function(n) {
       b.onclick = function() {
+        cancelLocalGameForSettings();
         NUM_AIS = n; NUM_PLAYERS = NUM_HUMANS + NUM_AIS;
         if (NUM_PLAYERS < 2) { NUM_HUMANS = 2 - NUM_AIS; NUM_PLAYERS = 2; }
         buildPlayerButtons(); buildAIButtons();
@@ -1725,7 +1746,7 @@ function buildAIButtons() {
     })(i);
     c.appendChild(b);
   }
-  renderMixUI('mix-ai', NUM_AIS);
+  renderMixUI('mix-ai', NUM_AIS, cancelLocalGameForSettings);
 }
 
 function buildSizeButtons() {
@@ -1737,7 +1758,7 @@ function buildSizeButtons() {
     b.className = 'btn' + (s === SIZE ? ' active' : '');
     b.textContent = s + '×' + s;
     (function(n) {
-      b.onclick = function() { SIZE = n; buildSizeButtons(); buildPlayerButtons(); buildAIButtons(); initBoard(); applyCellSize(); renderGrid(); };
+      b.onclick = function() { cancelLocalGameForSettings(); SIZE = n; buildSizeButtons(); buildPlayerButtons(); buildAIButtons(); initBoard(); applyCellSize(); renderGrid(); };
     })(s);
     c.appendChild(b);
   }
@@ -1759,32 +1780,29 @@ function initBoard() {
   turn = turnQueue.length > 0 ? turnQueue.shift() : 0;
 }
 
+// Builds the turn order for the current round (roundNum). With "Randomize turn order"
+// on, every round gets a fresh shuffle. The shuffle is seeded from orderSeed + roundNum,
+// so every client in an online game computes the same order on its own.
 function buildTurnQueue() {
-  if (matchOrder.length > 0) {
-    // Use match order, filter out dead players
-    turnQueue = matchOrder.filter(function(p) { return alive[p]; });
-  } else {
-    turnQueue = [];
-    for (var i = 0; i < NUM_PLAYERS; i++) {
-      if (alive[i]) turnQueue.push(i);
+  turnQueue = [];
+  for (var i = 0; i < NUM_PLAYERS; i++) {
+    if (alive[i]) turnQueue.push(i);
+  }
+  if (randomizeEnabled && turnQueue.length > 1) {
+    var rnd = seededRandom((orderSeed ^ Math.imul(roundNum + 1, 0x9E3779B1)) >>> 0);
+    for (var k = turnQueue.length - 1; k > 0; k--) {
+      var j = Math.floor(rnd() * (k + 1));
+      var tmp = turnQueue[k]; turnQueue[k] = turnQueue[j]; turnQueue[j] = tmp;
     }
   }
   currentRoundOrder = turnQueue.slice();
-  // In online mode, host broadcasts the queue so everyone is in sync
-  if (gameMode === 'online' && isHost && channel && randomizeEnabled) {
-    channel.publish('turnorder', { queue: turnQueue.slice() });
-  }
 }
 
 function shuffleMatchOrder() {
+  // Turn order is now reshuffled every round in buildTurnQueue(); this just picks a new seed.
   matchOrder = [];
   for (var i = 0; i < NUM_PLAYERS; i++) matchOrder.push(i);
-  if (randomizeEnabled) {
-    for (var i = matchOrder.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
-      var tmp = matchOrder[i]; matchOrder[i] = matchOrder[j]; matchOrder[j] = tmp;
-    }
-  }
+  orderSeed = newOrderSeed();
 }
 
 function isAI(p) { return isAIPlayer[p] || false; }
@@ -1845,9 +1863,56 @@ function resetGame() {
 
 function startGameWithColours() {
   gameStarted = true;
+  if (gameMode !== 'online') orderSeed = newOrderSeed();
   initBoard(); applyCellSize(); renderGrid(); renderPlayerBar(); renderSideLB(); updateUI();
   updateTournamentBar();
-  if (isAI(turn)) setTimeout(aiMove, 400);
+  if (isAI(turn)) scheduleLocalAI(400);
+}
+
+// AI moves are scheduled with a timeout. Tie each one to the current game so a move
+// queued before going back to the menu / restarting / changing settings never lands
+// on the next game (that used to keep AI-only games running in the background).
+function scheduleLocalAI(delay) {
+  var gen = gameGeneration;
+  setTimeout(function() {
+    if (gen !== gameGeneration || !gameStarted || gameMode === 'online') return;
+    aiMove();
+  }, delay);
+}
+
+// Changing a local setting while a game is running used to change the player count /
+// board under the running game and break it. Now it cancels the game and goes back
+// to the pre-game board; pressing "Start game" starts a fresh one with the new settings.
+function cancelLocalGameForSettings() {
+  if (gameMode !== 'local' || !gameStarted) return;
+  gameStarted = false;
+  animating = false;
+  if (tournamentActive) endTournament();
+  setDisplay('overlay', 'none');
+  setDisplay('death-panel', 'none');
+  initBoard(); applyCellSize(); renderGrid();
+  clearGameDisplay();
+}
+
+// Empties the player bar, turn/round labels and leaderboard (no game running).
+function clearGameDisplay() {
+  var bar = $('player-bar'); if (bar) bar.innerHTML = '';
+  var tl = $('turn-label'); if (tl) tl.textContent = '';
+  var rl = $('round-label'); if (rl) rl.textContent = '';
+  var lb = $('side-lb-list'); if (lb) lb.innerHTML = '<div class="side-lb-empty">No eliminations yet</div>';
+  updateForfeitBtn();
+}
+
+function updateForfeitBtn() {
+  var fb = $('forfeit-btn');
+  if (!fb) return;
+  var anyAlive = false;
+  if (alive) for (var i = 0; i < alive.length; i++) if (alive[i]) anyAlive = true;
+  var show;
+  if (!gameStarted || playgroundMode || !anyAlive) show = false;
+  else if (gameMode === 'online') show = !isSpectator && mySlot >= 0 && !!alive[mySlot];
+  else { show = false; for (var h = 0; h < NUM_PLAYERS; h++) if (!isAIPlayer[h] && alive[h]) show = true; }
+  fb.style.display = show ? '' : 'none';
 }
 
 // ======== COLOUR PICKER ========
@@ -1998,24 +2063,10 @@ function confirmColours() {
   for (var i = 0; i < NUM_PLAYERS; i++) {
     if (isAIPlayer[i]) playerNames[i] = aiName(i);
   }
-  // Set randomize flag and shuffle match order once
+  // Randomize turn order: a fresh random order every round (see buildTurnQueue)
   var cb = $('cp-randomize-order');
-  randomizeEnabled = cb && cb.checked;
-  shuffleMatchOrder();
-  if (randomizeEnabled) {
-    var nc = [], nn = [], na = [];
-    for (var i = 0; i < NUM_PLAYERS; i++) {
-      nc.push(colorMap[matchOrder[i]]);
-      nn.push(playerNames[matchOrder[i]]);
-      na.push(isAIPlayer[matchOrder[i]]);
-    }
-    for (var i = 0; i < NUM_PLAYERS; i++) {
-      colorMap[i] = nc[i]; playerNames[i] = nn[i]; isAIPlayer[i] = na[i];
-    }
-    // Reset matchOrder to sequential since we already remapped
-    matchOrder = [];
-    for (var i = 0; i < NUM_PLAYERS; i++) matchOrder.push(i);
-  }
+  randomizeEnabled = !!(cb && cb.checked);
+  matchOrder = [];
   // Tournament mode
   var tcb = $('cp-tournament-mode');
   tournamentActive = !!(tcb && tcb.checked);
@@ -2148,17 +2199,22 @@ function updateBodyPadding() {
   }
 }
 
+// Cell size / dot size / gap for a board of n x n (shared by the game and the playground)
+function cellSizeFor(n) {
+  if (n <= 3) return { cs: 70, ds: 18, g: 5 };
+  if (n <= 5) return { cs: 56, ds: 16, g: 4 };
+  if (n <= 8) return { cs: 48, ds: 14, g: 4 };
+  if (n <= 10) return { cs: 44, ds: 13, g: 3 };
+  if (n <= 12) return { cs: 40, ds: 12, g: 3 };
+  if (n <= 15) return { cs: 36, ds: 11, g: 3 };
+  if (n <= 20) return { cs: 34, ds: 10, g: 5 };
+  if (n <= 25) return { cs: 30, ds: 9, g: 4 };
+  return { cs: 28, ds: 8, g: 4 };
+}
+
 function applyCellSize() {
-  var cs, ds, g;
-  if (SIZE <= 3) { cs = 70; ds = 18; g = 5; }
-  else if (SIZE <= 5) { cs = 56; ds = 16; g = 4; }
-  else if (SIZE <= 8) { cs = 48; ds = 14; g = 4; }
-  else if (SIZE <= 10) { cs = 44; ds = 13; g = 3; }
-  else if (SIZE <= 12) { cs = 40; ds = 12; g = 3; }
-  else if (SIZE <= 15) { cs = 36; ds = 11; g = 3; }
-  else if (SIZE <= 20) { cs = 34; ds = 10; g = 5; }
-  else if (SIZE <= 25) { cs = 30; ds = 9; g = 4; }
-  else { cs = 28; ds = 8; g = 4; }
+  if (playgroundMode) return; // the playground sets its own sizes
+  var _sz = cellSizeFor(SIZE), cs = _sz.cs, ds = _sz.ds, g = _sz.g;
 
   document.documentElement.style.setProperty('--cell', cs + 'px');
   document.documentElement.style.setProperty('--dot-size', ds + 'px');
@@ -2236,7 +2292,7 @@ function renderPlayerBar() {
     pip.style.background = PC(i).dot;
     top.appendChild(pip);
     var txt = PN(i);
-    if (isAI(i)) txt += ' ᴬᴵ';
+    if (isAI(i) && !/ AI$/.test(txt)) txt += ' ᴬᴵ';
     top.appendChild(document.createTextNode(txt));
     tag.appendChild(top);
 
@@ -2296,7 +2352,7 @@ function updateCounts() {
   var dotCounts = pc.dotCounts;
   for (var i = 0; i < NUM_PLAYERS; i++) {
     var el = document.getElementById('cnt-' + i);
-    if (el) el.textContent = dotCounts[i] + ' ●  ' + counts[i] + ' ■';
+    if (el) el.textContent = dotCounts[i] + ' ● ' + counts[i] + ' ■';
   }
 }
 
@@ -2583,7 +2639,7 @@ function advanceTurn() {
   }
   renderPlayerBar();
   updateUI();
-  if (isAI(turn) && alive[turn]) setTimeout(aiMove, SIZE >= 20 ? 80 : 350);
+  if (isAI(turn) && alive[turn]) scheduleLocalAI(SIZE >= 20 ? 80 : 350);
 }
 
 function aiMove() {
@@ -2716,11 +2772,12 @@ function showWin(p) {
     var info = elimInfo[pi];
     var detail = '';
     if (lastPlaceWins ? rank === 1 : (info && info.isWinner)) detail = 'Winner!'; else if (info && info.isWinner) detail = 'Last place'; else if (info && info.isForfeit) detail = 'Forfeit';
-    else if (info) { detail = 'R' + info.round; if (info.killedBy >= 0 && info.killedBy !== pi) detail += ', by ' + PN(info.killedBy); }
-    lb += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0;"><span style="font-weight:700;min-width:20px;">' + medal + '</span><span style="width:8px;height:8px;border-radius:50%;background:'+PC(pi).dot+';display:inline-block;"></span> ' + PN(pi) + (detail ? '<span style="font-size:10px;opacity:0.5;margin-left:auto;">' + detail + '</span>' : '') + '</div>';
+    else if (info) { detail = 'R' + info.round; if (info.killedBy >= 0 && info.killedBy !== pi) detail += ', by ' + escHtml(PN(info.killedBy)); }
+    lb += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0;"><span style="font-weight:700;min-width:20px;">' + medal + '</span><span style="width:8px;height:8px;border-radius:50%;background:'+PC(pi).dot+';display:inline-block;"></span> ' + escHtml(PN(pi)) + (detail ? '<span style="font-size:10px;opacity:0.5;margin-left:auto;">' + detail + '</span>' : '') + '</div>';
   }
   lb += '</div>';
   sub.innerHTML = lb;
+  var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
   var paBtn = document.getElementById('play-again-btn');
   recordTournamentRound();
   renderSideTournamentLB();
@@ -2734,6 +2791,9 @@ function showWin(p) {
   if (card) { try { renderTournamentStandings(card); } catch (e) { console.warn('renderTournamentStandings failed:', e); } }
 }
 
+// Name for the turn label; AIs get "(AI)" unless their name already says so
+function aiLabel(p) { var n = PN(p); return (isAI(p) && !/ AI$/.test(n)) ? n + ' (AI)' : n; }
+
 function updateUI() {
   for (var i = 0; i < NUM_PLAYERS; i++) {
     var tag = document.getElementById('ptag-' + i);
@@ -2746,9 +2806,9 @@ function updateUI() {
   if (playgroundMode) {
     label.textContent = 'Playground — click any square';
   } else if (!placed[turn]) {
-    label.textContent = PN(turn) + (isAI(turn) ? ' (AI) placing…' : ' — place your first square');
+    label.textContent = aiLabel(turn) + (isAI(turn) ? ' placing…' : ' — place your first square');
   } else {
-    label.textContent = PN(turn) + (isAI(turn) ? ' (AI) thinking…' : "'s turn");
+    label.textContent = aiLabel(turn) + (isAI(turn) ? ' thinking…' : "'s turn");
   }
   var rl = document.getElementById('round-label');
   if (rl) rl.textContent = playgroundMode ? '' : 'Round ' + roundNum;
@@ -2823,15 +2883,7 @@ function showPlayground() {
   pgGeneration++;
 
   // Build grid
-  var cs, ds, g;
-  if (pgSize <= 3) { cs = 70; ds = 18; g = 5; }
-  else if (pgSize <= 5) { cs = 56; ds = 16; g = 4; }
-  else if (pgSize <= 8) { cs = 48; ds = 14; g = 4; }
-  else if (pgSize <= 10) { cs = 44; ds = 13; g = 3; }
-  else if (pgSize <= 12) { cs = 40; ds = 12; g = 3; }
-  else if (pgSize <= 15) { cs = 36; ds = 11; g = 3; }
-  else if (pgSize <= 20) { cs = 34; ds = 10; g = 5; }
-  else { cs = 34; ds = 10; g = 5; }
+  var _sz = cellSizeFor(pgSize), cs = _sz.cs, ds = _sz.ds, g = _sz.g;
 
   var gridEl = document.createElement('div');
   gridEl.id = 'pg-grid';
@@ -2847,7 +2899,13 @@ function showPlayground() {
       gridEl.appendChild(cell);
     }
   }
-  pg.appendChild(gridEl);
+  // Same horizontal-scroll wrapper as the game board, so big boards don't get cut off
+  var wrapEl = document.createElement('div');
+  wrapEl.className = 'grid-wrap';
+  wrapEl.appendChild(gridEl);
+  pg.appendChild(wrapEl);
+  gridEl.style.margin = '0';
+  gridEl.style.position = 'relative';
   pgCellSize = cs;
   pgDotSize = ds;
   // Reuse the main game's shared dot-size CSS variable instead of tracking a
@@ -2985,8 +3043,12 @@ function showLocalScreen() {
   setDisplay('local-screen', '');
   playgroundMode = false;
   gameStarted = false;
+  if (tournamentActive) endTournament();
+  setDisplay('overlay', 'none');
   buildPlayerButtons(); buildAIButtons(); buildSizeButtons(); buildDifficultyButtons();
   initBoard(); applyCellSize(); renderGrid();
+  clearGameDisplay();
+  updateTournamentBar();
 }
 
 function startPlayground() {
@@ -3022,6 +3084,7 @@ function goMainMenu() {
   showRoomChatTab(false);
   playgroundMode = false;
   gameMode = 'local';
+  gameStarted = false;
   animating = false;
   pgAnimating = false;
   tournamentActive = false;
@@ -3074,6 +3137,13 @@ function playAgain() {
         for (var i = 0; i < humans.length; i++) {
           slotMap.push({ clientId: humans[i].clientId, name: humans[i].data.name || 'Player', slot: i });
         }
+        // Keep the player count within what the chosen grid allows
+        var nextSize = olNextSize || SIZE;
+        var maxP = maxPlayersForSize(nextSize);
+        if (slotMap.length > maxP) slotMap = slotMap.slice(0, maxP);
+        if (slotMap.length + olAIs > maxP) olAIs = Math.max(0, maxP - slotMap.length);
+        if (slotMap.length + olAIs < 2) olAIs = Math.min(maxP - slotMap.length, 2 - slotMap.length);
+        olSize = nextSize;
         var totalPlayers = slotMap.length + olAIs;
         // Preserve existing colorMap for returning players, assign new colors only for new players/AIs
         var newColorMap = [];
@@ -3115,7 +3185,7 @@ function playAgain() {
         }
         var aiColsNG = newColorMap.slice(slotMap.length);
         var aiDiffsNG = dealAIMix(aiColsNG);
-        channel.publish('newgame', { lastPlaceWins: lastPlaceWins, aiDiffs: aiDiffsNG, slotMap: slotMap, numPlayers: totalPlayers, numAIs: olAIs, size: SIZE, randomizeEnabled: randomizeEnabled, colorMap: newColorMap });
+        channel.publish('newgame', { lastPlaceWins: lastPlaceWins, aiDiffs: aiDiffsNG, slotMap: slotMap, numPlayers: totalPlayers, numAIs: olAIs, size: nextSize, randomizeEnabled: randomizeEnabled, orderSeed: newOrderSeed(), colorMap: newColorMap });
       });
     }
   } else {
@@ -3148,6 +3218,7 @@ var ably, channel, roomCode, myClientId, myName, isHost;
 var onlinePlayers = [], mySlot = -1, gameMode = 'local';
 var olAIs = 0, olHumans = 2, olSize = 5;
 var olVisibility = 'public';
+var olNextSize = 5; // grid size picked on the win screen for the next online game
 var lobbyChannel = null;
 var lobbyListenerAttached = false;
 
@@ -3167,6 +3238,7 @@ function detachLobbyListener() {
     try { lobbyChannel.detach(); } catch(e) {}
     lobbyChannel = null;
     lobbyListenerAttached = false;
+    mainPubSubbed = false;
   }
 }
 var moveQueue = [], processing = false;
@@ -3257,6 +3329,10 @@ function olLeaveLobbyChannel() {
 function olLoadPublicRooms() {
   var list = document.getElementById('ol-public-list');
   if (!list) return;
+  if (typeof Ably === 'undefined') {
+    list.innerHTML = '<div style="font-size:12px;color:#ccc;font-style:italic;">Online rooms unavailable right now</div>';
+    return;
+  }
   list.innerHTML = '<div style="font-size:12px;color:#ccc;font-style:italic;">Loading…</div>';
   getLobbyChannel(function(lc) {
     lc.presence.get(function(err, members) {
@@ -3285,8 +3361,14 @@ function olLoadPublicRooms() {
         list.innerHTML = '<div style="font-size:12px;color:#ccc;font-style:italic;">No public rooms available</div>';
       }
     });
-    // Also subscribe for live updates
-    lc.presence.subscribe(function() { olLoadPublicRooms(); });
+    // Also subscribe for live updates (once — this function runs again on every update)
+    if (!lobbyListenerAttached) {
+      lobbyListenerAttached = true;
+      lc.presence.subscribe(function() {
+        var jp = document.getElementById('ol-join');
+        if (jp && jp.style.display !== 'none') olLoadPublicRooms();
+      });
+    }
   });
 }
 
@@ -3569,21 +3651,13 @@ function olConfirmColours() {
   for (var i = 0; i < NUM_HUMANS; i++) finalMap[i] = olColorMap[i];
   for (var a = 0; a < NUM_AIS; a++) finalMap[NUM_HUMANS + a] = available[a % available.length];
 
-  // Check randomize
+  // Randomize turn order: every client reshuffles each round from this shared seed
   var shuffledOrder = null;
   var rcb = $('ol-randomize-order');
-  if (rcb && rcb.checked) {
-    shuffledOrder = [];
-    for (var i = 0; i < NUM_PLAYERS; i++) shuffledOrder.push(i);
-    for (var i = shuffledOrder.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
-      var tmp = shuffledOrder[i]; shuffledOrder[i] = shuffledOrder[j]; shuffledOrder[j] = tmp;
-    }
-  }
 
   var aiColsHost = []; for (var q = NUM_HUMANS; q < NUM_PLAYERS; q++) aiColsHost.push(finalMap[q]);
   var aiDiffsOut = dealAIMix(aiColsHost);
-  channel.publish('start', { aiDiffs: aiDiffsOut, size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, slotMap: olSlotMap, colorMap: finalMap, shuffledOrder: shuffledOrder, randomizeEnabled: !!(rcb && rcb.checked), tournamentEnabled: !!($('ol-tournament-mode') && $('ol-tournament-mode').checked), lastPlaceWins: !!($('ol-lastplace-mode') && $('ol-lastplace-mode').checked) });
+  channel.publish('start', { aiDiffs: aiDiffsOut, size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, slotMap: olSlotMap, colorMap: finalMap, shuffledOrder: shuffledOrder, randomizeEnabled: !!(rcb && rcb.checked), orderSeed: newOrderSeed(), tournamentEnabled: !!($('ol-tournament-mode') && $('ol-tournament-mode').checked), lastPlaceWins: !!($('ol-lastplace-mode') && $('ol-lastplace-mode').checked) });
 }
 
 function onOLStart(msg) {
@@ -3593,6 +3667,8 @@ function onOLStart(msg) {
   gameStarted = true;
   saveActiveRoomRecord();
   randomizeEnabled = !!d.randomizeEnabled;
+  orderSeed = d.orderSeed || 0;
+  isSpectator = false;
   tournamentActive = !!d.tournamentEnabled;
   lastPlaceWins = !!d.lastPlaceWins;
   tournamentScores = {};
@@ -3791,8 +3867,8 @@ function olShowWin(p) {
     var info = elimInfo[pi];
     var detail = '';
     if (lastPlaceWins ? rank === 1 : (info && info.isWinner)) detail = 'Winner!'; else if (info && info.isWinner) detail = 'Last place'; else if (info && info.isForfeit) detail = 'Forfeit';
-    else if (info) { detail = 'R' + info.round; if (info.killedBy >= 0 && info.killedBy !== pi) detail += ', by ' + PN(info.killedBy); }
-    lb += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0;"><span style="font-weight:700;min-width:20px;">' + medal + '</span><span style="width:8px;height:8px;border-radius:50%;background:'+PC(pi).dot+';display:inline-block;"></span> ' + PN(pi) + (detail ? '<span style="font-size:10px;opacity:0.5;margin-left:auto;">' + detail + '</span>' : '') + '</div>';
+    else if (info) { detail = 'R' + info.round; if (info.killedBy >= 0 && info.killedBy !== pi) detail += ', by ' + escHtml(PN(info.killedBy)); }
+    lb += '<div style="display:flex;align-items:center;gap:6px;padding:2px 0;"><span style="font-weight:700;min-width:20px;">' + medal + '</span><span style="width:8px;height:8px;border-radius:50%;background:'+PC(pi).dot+';display:inline-block;"></span> ' + escHtml(PN(pi)) + (detail ? '<span style="font-size:10px;opacity:0.5;margin-left:auto;">' + detail + '</span>' : '') + '</div>';
   }
   lb += '</div>';
   sub.innerHTML = lb;
@@ -3834,8 +3910,20 @@ function olShowWin(p) {
     var plusBtn = document.createElement('button');
     plusBtn.textContent = '+';
     plusBtn.style.cssText = btnStyle;
-    minusBtn.onclick = function() { olAIs = Math.max(0, olAIs - 1); aiVal.textContent = olAIs; };
-    plusBtn.onclick = function() { olAIs = Math.min(62, olAIs + 1); aiVal.textContent = olAIs; };
+    // Humans who'll be in the next game (players + spectators wanting in) aren't known
+    // until "Play again"; use the current human count for the limits shown here.
+    var nextHumans = Math.max(1, NUM_HUMANS);
+    olNextSize = SIZE;
+    var clampAIs = function() {
+      var maxAI = Math.max(0, maxPlayersForSize(olNextSize) - nextHumans);
+      var minAI = Math.max(0, 2 - nextHumans);
+      olAIs = Math.max(minAI, Math.min(maxAI, olAIs));
+      aiVal.textContent = olAIs;
+      minusBtn.disabled = olAIs <= minAI; minusBtn.style.opacity = minusBtn.disabled ? '0.35' : '';
+      plusBtn.disabled = olAIs >= maxAI; plusBtn.style.opacity = plusBtn.disabled ? '0.35' : '';
+    };
+    minusBtn.onclick = function() { olAIs--; clampAIs(); };
+    plusBtn.onclick = function() { olAIs++; clampAIs(); };
     aiSpan.appendChild(minusBtn);
     aiSpan.appendChild(aiVal);
     aiSpan.appendChild(plusBtn);
@@ -3853,9 +3941,11 @@ function olShowWin(p) {
       if (SIZES[s] === SIZE) opt.selected = true;
       sizeSel.appendChild(opt);
     }
-    sizeSel.onchange = function() { SIZE = parseInt(this.value) || 5; };
+    // Don't touch SIZE yet: the finished board is still on screen and sized by SIZE
+    sizeSel.onchange = function() { olNextSize = parseInt(this.value) || 5; clampAIs(); };
     gridSpan.appendChild(sizeSel);
     rowDiv.appendChild(gridSpan);
+    clampAIs();
 
     settingsDiv.appendChild(rowDiv);
     var card = document.querySelector('.win-card');
@@ -3903,6 +3993,7 @@ handleClick = function(r, c) {
 var _origRenderPlayerBar = renderPlayerBar;
 renderPlayerBar = function() {
   _origRenderPlayerBar();
+  updateForfeitBtn();
   if (gameMode === 'online' && mySlot >= 0) {
     var tag = document.getElementById('ptag-' + mySlot);
     if (tag) {
@@ -3932,11 +4023,11 @@ function updateOLUI() {
   var label = document.getElementById('turn-label');
   var isMine = turn === mySlot;
   if (!placed[turn]) {
-    if (isAI(turn)) label.textContent = PN(turn) + ' (AI) placing…';
+    if (isAI(turn)) label.textContent = aiLabel(turn) + ' placing…';
     else if (isMine) label.textContent = 'Your turn — place your first square';
     else label.textContent = PN(turn) + "'s turn — placing…";
   } else {
-    if (isAI(turn)) label.textContent = PN(turn) + ' (AI) thinking…';
+    if (isAI(turn)) label.textContent = aiLabel(turn) + ' thinking…';
     else if (isMine) label.textContent = 'Your turn';
     else label.textContent = PN(turn) + "'s turn";
   }
@@ -4924,6 +5015,8 @@ function onHostMigrate(msg) {
   setDisplay('ol-lob-guest', isHost ? 'none' : '');
   // Re-render lobby list to show updated host markers
   if (typeof updateOLLobby === 'function') updateOLLobby();
+  // AIs are driven by the host — if it's an AI's turn, the new host has to play it
+  if (isHost && !wasHost && gameStarted && board && !animating) olScheduleAI();
 }
 
 // ======== DISCONNECT GRACE PERIOD (host-authoritative) ========
@@ -5113,6 +5206,73 @@ var isSpectator = false;
 var spectators = [];
 var olSlotMapStored = []; // stored from start message for disconnect lookup
 
+// Every client subscribes to the same room events whether it created or joined the
+// room: host duties can move to anyone (host transfer / host disconnect), so a joiner
+// also needs e.g. the requestsync handler, and the creator needs endtournament etc.
+function subscribeRoomEvents() {
+  channel.presence.subscribe(updateOLLobby);
+  channel.presence.subscribe('leave', onPlayerDisconnect);
+  channel.subscribe('setup', onOLSetup);
+  channel.subscribe('colourpick', onOLColourPick);
+  channel.subscribe('start', onOLStart);
+  channel.subscribe('move', onOLMove);
+  channel.subscribe('newgame', onOLNewGame);
+  channel.subscribe('sync', onSyncReceived);
+  channel.subscribe('requestsync', onRequestSync);
+  channel.subscribe('hostmigrate', onHostMigrate);
+  channel.subscribe('endtournament', function() { endTournament(); });
+  channel.subscribe('slotconvert', onSlotConvert);
+  channel.subscribe('disconnectwarn', onDisconnectWarn);
+  channel.subscribe('disconnectresolved', onDisconnectResolved);
+  channel.subscribe('welcomeback', onWelcomeBack);
+  channel.subscribe('kick', function(msg) {
+    if (msg.data && msg.data.targetId === myClientId) {
+      alert('You have been kicked from the room.');
+      olLeave();
+    }
+  });
+}
+
+function onRequestSync(msg) {
+  if (isHost && gameStarted && board) {
+    var payload = {
+      board: board, turn: turn, placed: placed, alive: alive,
+      size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, numHumans: NUM_HUMANS,
+      colorMap: colorMap, playerNames: playerNames,
+      roundNum: roundNum, elimOrder: elimOrder, elimInfo: elimInfo, killCounts: killCounts,
+      matchOrder: matchOrder, turnQueue: turnQueue.slice(), currentRoundOrder: currentRoundOrder,
+      tournamentActive: tournamentActive, tournamentScores: tournamentScores, tournamentRound: tournamentRound,
+      lastPlaceWins: lastPlaceWins,
+      randomizeEnabled: randomizeEnabled, orderSeed: orderSeed,
+      isAIPlayer: isAIPlayer.slice(), aiDiffs: aiDiffCache.map,
+      slotMap: olSlotMapStored,
+      gameStarted: true
+    };
+    // If round 0 (initial placement) isn't finished yet, let the joiner
+    // take over an AI slot that hasn't placed its first square instead
+    // of just spectating.
+    if (!allPlaced()) {
+      for (var s = 0; s < NUM_PLAYERS; s++) {
+        if (isAIPlayer[s] && !placed[s]) {
+          var joinerName = (msg.data && msg.data.name) || 'Player';
+          isAIPlayer[s] = false;
+          playerNames[s] = joinerName;
+          olSlotMapStored.push({ clientId: msg.clientId, name: joinerName, slot: s });
+          renderPlayerBar();
+          payload.assignedSlot = s;
+          payload.assignedClientId = msg.clientId;
+          payload.assignedName = joinerName;
+          payload.playerNames = playerNames; // updated copy including the new name
+          payload.isAIPlayer = isAIPlayer.slice();
+          channel.publish('slotconvert', { slot: s, clientId: msg.clientId, name: joinerName });
+          break;
+        }
+      }
+    }
+    channel.publish('sync', payload);
+  }
+}
+
 // Override olJoinRoom to handle late joins
 var _origOlJoinRoom = olJoinRoom;
 olJoinRoom = function() {
@@ -5124,34 +5284,7 @@ olJoinRoom = function() {
   initAbly(function() {
     channel = ably.channels.get('cr-' + roomCode);
     channel.presence.enter({ name: myName, host: false, spectator: false });
-    channel.presence.subscribe(updateOLLobby);
-    channel.presence.subscribe('leave', onPlayerDisconnect);
-    channel.subscribe('setup', onOLSetup);
-    channel.subscribe('colourpick', onOLColourPick);
-    channel.subscribe('start', onOLStart);
-    channel.subscribe('move', onOLMove);
-    channel.subscribe('newgame', onOLNewGame);
-    channel.subscribe('sync', onSyncReceived);
-    channel.subscribe('turnorder', function(msg) {
-      if (!isHost && msg.data && msg.data.queue) {
-        turnQueue = msg.data.queue;
-        currentRoundOrder = turnQueue.slice();
-        if (turnQueue.length > 0) turn = turnQueue.shift();
-        renderPlayerBar(); updateUI();
-      }
-    });
-    channel.subscribe('hostmigrate', onHostMigrate);
-    channel.subscribe('endtournament', function() { endTournament(); });
-    channel.subscribe('slotconvert', onSlotConvert);
-    channel.subscribe('disconnectwarn', onDisconnectWarn);
-    channel.subscribe('disconnectresolved', onDisconnectResolved);
-    channel.subscribe('welcomeback', onWelcomeBack);
-    channel.subscribe('kick', function(msg) {
-      if (msg.data && msg.data.targetId === myClientId) {
-        alert('You have been kicked from the room.');
-        olLeave();
-      }
-    });
+    subscribeRoomEvents();
     showOLPanel('ol-lobby');
     showRoomChatTab(true);
     document.getElementById('ol-lob-code').textContent = roomCode;
@@ -5181,60 +5314,7 @@ olCreateRoom = function() {
   initAbly(function() {
     channel = ably.channels.get('cr-' + roomCode);
     channel.presence.enter({ name: myName, host: true });
-    channel.presence.subscribe(updateOLLobby);
-    channel.presence.subscribe('leave', onPlayerDisconnect);
-    channel.subscribe('setup', onOLSetup);
-    channel.subscribe('colourpick', onOLColourPick);
-    channel.subscribe('start', onOLStart);
-    channel.subscribe('move', onOLMove);
-    channel.subscribe('newgame', onOLNewGame);
-    channel.subscribe('sync', onSyncReceived);
-    channel.subscribe('requestsync', function(msg) {
-      if (isHost && gameStarted && board) {
-        var payload = {
-          board: board, turn: turn, placed: placed, alive: alive,
-          size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, numHumans: NUM_HUMANS,
-          colorMap: colorMap, playerNames: playerNames,
-          roundNum: roundNum, elimOrder: elimOrder, elimInfo: elimInfo, killCounts: killCounts,
-          matchOrder: matchOrder, turnQueue: turnQueue.slice(), currentRoundOrder: currentRoundOrder,
-          tournamentActive: tournamentActive, tournamentScores: tournamentScores, tournamentRound: tournamentRound,
-          lastPlaceWins: lastPlaceWins,
-          slotMap: olSlotMapStored,
-          gameStarted: true
-        };
-        // If round 0 (initial placement) isn't finished yet, let the joiner
-        // take over an AI slot that hasn't placed its first square instead
-        // of just spectating.
-        if (!allPlaced()) {
-          for (var s = 0; s < NUM_PLAYERS; s++) {
-            if (isAIPlayer[s] && !placed[s]) {
-              var joinerName = (msg.data && msg.data.name) || 'Player';
-              isAIPlayer[s] = false;
-              playerNames[s] = joinerName;
-              olSlotMapStored.push({ clientId: msg.clientId, name: joinerName, slot: s });
-              renderPlayerBar();
-              payload.assignedSlot = s;
-              payload.assignedClientId = msg.clientId;
-              payload.assignedName = joinerName;
-              payload.playerNames = playerNames; // updated copy including the new name
-              channel.publish('slotconvert', { slot: s, clientId: msg.clientId, name: joinerName });
-              break;
-            }
-          }
-        }
-        channel.publish('sync', payload);
-      }
-    });
-    channel.subscribe('hostmigrate', onHostMigrate);
-    channel.subscribe('disconnectwarn', onDisconnectWarn);
-    channel.subscribe('disconnectresolved', onDisconnectResolved);
-    channel.subscribe('welcomeback', onWelcomeBack);
-    channel.subscribe('kick', function(msg) {
-      if (msg.data && msg.data.targetId === myClientId) {
-        alert('You have been kicked from the room.');
-        olLeave();
-      }
-    });
+    subscribeRoomEvents();
     olEnterLobby();
     showRoomChatTab(true);
     showOLPanel('ol-lobby');
@@ -5261,11 +5341,15 @@ function onSyncReceived(msg) {
   playerNames = d.playerNames ? d.playerNames.slice() : [];
   roundNum = d.roundNum; elimOrder = d.elimOrder || []; elimInfo = d.elimInfo || {};
   killCounts = d.killCounts || [];
-  // Rebuild isAIPlayer from names
+  // AI flags: use the host's list; older hosts didn't send it, so fall back to the names
   isAIPlayer = [];
   for (var i = 0; i < NUM_PLAYERS; i++) {
-    isAIPlayer.push(playerNames[i] && playerNames[i].indexOf(' AI') === playerNames[i].length - 3);
+    if (d.isAIPlayer) isAIPlayer.push(!!d.isAIPlayer[i]);
+    else isAIPlayer.push(!!playerNames[i] && / AI$/.test(playerNames[i]));
   }
+  if (d.aiDiffs) aiDiffCache = { map: d.aiDiffs };
+  randomizeEnabled = !!d.randomizeEnabled;
+  orderSeed = d.orderSeed || 0;
   if (d.matchOrder) matchOrder = d.matchOrder;
   if (d.turnQueue) turnQueue = d.turnQueue;
   if (d.currentRoundOrder) currentRoundOrder = d.currentRoundOrder;
@@ -5430,10 +5514,9 @@ onOLNewGame = function(msg) {
     }
   }
 
-  // Shuffle match order
+  // Same seed on every client -> same per-round random order everywhere
   matchOrder = [];
-  for (var i = 0; i < NUM_PLAYERS; i++) matchOrder.push(i);
-  if (randomizeEnabled && isHost) shuffleMatchOrder();
+  if (d.orderSeed !== undefined) orderSeed = d.orderSeed;
 
   initBoard(); applyCellSize(); renderGrid(); renderPlayerBar(); renderSideLB(); updateUI();
   updateTournamentBar();
@@ -5529,10 +5612,20 @@ var mainPubSubbed = false;
 function loadMainPublicRooms() {
   var list = document.getElementById('main-pub-list');
   if (!list) return;
-  var roomsRendered = false;
+  var roomsRendered = false, ablyAnswered = false;
 
-  function renderRooms(rooms) {
-    if (roomsRendered) return;
+  // Online services couldn't load (blocked network / CDN down): say so instead of "Loading…" forever
+  if (typeof Ably === 'undefined' && !db) {
+    list.innerHTML = '<div style="font-style:italic;opacity:0.6;">Online rooms unavailable right now</div>';
+    return;
+  }
+  setTimeout(function() { if (!roomsRendered) renderRooms([]); }, 8000);
+
+  // Ably presence is live and authoritative; the Firebase list is only a fallback
+  // (it can hold rooms whose host has gone), so an Ably answer replaces it.
+  function renderRooms(rooms, fromAbly) {
+    if (roomsRendered && !(fromAbly && !ablyAnswered)) return;
+    if (fromAbly) ablyAnswered = true;
     roomsRendered = true;
     list.innerHTML = '';
     if (!rooms || rooms.length === 0) {
@@ -5548,7 +5641,7 @@ function loadMainPublicRooms() {
         '</div>' +
         '<div class="mpr-details">' + d.size + '×' + d.size + ' · ' + d.humans + 'H' +
         (d.ais > 0 ? ' + ' + d.ais + 'AI' : '') + ' · ' + (d.playerCount || 1) + ' in</div></div>' +
-        '<div class="mpr-code">' + d.roomCode + '</div>';
+        '<div class="mpr-code">' + escHtml(d.roomCode) + '</div>';
       (function(code) {
         row.onclick = function() {
           if (myUsername && isGoogleLinked) {
@@ -5569,9 +5662,9 @@ function loadMainPublicRooms() {
   // Try Ably presence first
   getLobbyChannel(function(lc) {
     lc.presence.get(function(err, members) {
-      if (!err && members && members.length > 0) {
+      if (!err && members) {
         var rooms = members.map(function(m) { return m.data; }).filter(function(d) { return d && d.roomCode; });
-        renderRooms(rooms);
+        renderRooms(rooms, true);
       }
     });
     if (!mainPubSubbed) {
@@ -5720,7 +5813,7 @@ function loadMainPublicRooms() {
   <span class="uname-display" id="uname-display"></span>
   <input type="text" id="uname-input" placeholder="Enter username" maxlength="16">
   <button class="set-btn" id="uname-btn" onclick="toggleUsernameEdit()">Set username</button>
-  <button class="set-btn" id="email-signin-btn" onclick="toggleEmailForm()" style="background:rgba(255,255,255,0.35);" title="Optional: protect your username with an email account">✉️ Email account</button>
+  <button class="set-btn" id="email-signin-btn" onclick="toggleEmailForm()" style="background:rgba(255,255,255,0.35);" title="Optional: protect your username with an email account">✉️<span class="ub-long"> Email account</span></button>
   <button class="set-btn" id="google-signout-btn" onclick="signOutGoogle()" style="display:none;background:rgba(255,255,255,0.2);">Sign out</button>
   <div id="email-form" style="display:none;position:absolute;top:100%;right:0;margin-top:6px;background:var(--ui-bg);color:var(--text-dark);border-radius:12px;padding:12px;box-shadow:0 8px 24px rgba(0,0,0,0.25);width:220px;">
     <div style="font-size:11px;margin-bottom:6px;">Optional: so only you can use your username, on any device.</div>
