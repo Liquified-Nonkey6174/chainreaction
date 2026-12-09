@@ -3600,15 +3600,63 @@ function ensureAbly(cb) {
 function ensureLobbyAbly(cb) { ensureAbly(cb); }
 function initAbly(cb) { ensureAbly(cb); }
 
-function olEnterLobby() {
-  if (olVisibility !== 'public') return;
+// ---- Public room listing ----
+// A room is listed in two places: presence on the Ably lobby channel (goes away on
+// its own when the host disconnects) and rooms/{code} in Firebase (persistent).
+// The Firebase entry is removed automatically when the host disconnects
+// (onDisconnect), the host refreshes lastSeen every 30s, and anyone loading the
+// list deletes entries that stopped checking in. If the host leaves while other
+// players are still there, the new host lists the room again.
+var ROOM_HEARTBEAT_MS = 30000;
+var ROOM_STALE_MS = 3 * 60000; // generous, to allow for clock differences between devices
+var roomHeartbeatTimer = null;
+var listedRoomCode = null;
+
+function olEnterLobby(playerCount, inProgress) {
+  if (olVisibility !== 'public' || !roomCode) return;
+  var info = { roomCode: roomCode, hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: playerCount || 1, inProgress: !!inProgress };
   getLobbyChannel(function(lc) {
     lobbyChannel = lc;
-    lobbyChannel.presence.enter({
-      roomCode: roomCode, hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: 1
-    });
+    lobbyChannel.presence.enter(info);
   });
-  if (db) db.ref('rooms/' + roomCode).set({ hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: 1, inProgress: false, ts: firebase.database.ServerValue.TIMESTAMP });
+  if (db) {
+    var ref = db.ref('rooms/' + roomCode);
+    ref.set({ hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: info.playerCount, inProgress: info.inProgress,
+              ts: firebase.database.ServerValue.TIMESTAMP, lastSeen: firebase.database.ServerValue.TIMESTAMP });
+    try { ref.onDisconnect().remove(); } catch (e) {}
+    listedRoomCode = roomCode;
+    clearInterval(roomHeartbeatTimer);
+    roomHeartbeatTimer = setInterval(function() {
+      if (!isHost || !db || listedRoomCode !== roomCode) { stopRoomListing(false); return; }
+      db.ref('rooms/' + listedRoomCode).update({ lastSeen: firebase.database.ServerValue.TIMESTAMP });
+    }, ROOM_HEARTBEAT_MS);
+  }
+}
+
+// Stop advertising the room from this client. removeEntry: also delete the
+// Firebase entry (the host is leaving); false when handing the room to a new host,
+// who writes it again.
+function stopRoomListing(removeEntry) {
+  clearInterval(roomHeartbeatTimer); roomHeartbeatTimer = null;
+  if (lobbyChannel) { try { lobbyChannel.presence.leave(); } catch (e) {} }
+  if (db && listedRoomCode) {
+    var ref = db.ref('rooms/' + listedRoomCode);
+    try { ref.onDisconnect().cancel(); } catch (e) {}
+    if (removeEntry) ref.remove();
+  }
+  listedRoomCode = null;
+}
+
+// Deletes Firebase room entries whose host stopped checking in (closed tab, crash,
+// lost connection before onDisconnect fired, or rooms made before this existed).
+function isStaleRoom(d) {
+  var last = d && (d.lastSeen || d.ts);
+  return !last || (Date.now() - last) > ROOM_STALE_MS;
+}
+function deleteStaleRoom(code) {
+  if (!db || !code) return;
+  db.ref('rooms/' + code).remove();
+  db.ref('chat/rooms/' + code).remove(); // nobody left to read it
 }
 
 function olUpdateLobbyPresence(count, inProgress) {
@@ -3618,11 +3666,11 @@ function olUpdateLobbyPresence(count, inProgress) {
 }
 
 function olLeaveLobbyChannel() {
-  if (lobbyChannel) {
-    try { lobbyChannel.presence.leave(); } catch(e) {}
-    lobbyChannel = null;
-  }
-  if (db && roomCode) db.ref('rooms/' + roomCode).remove();
+  var wasListed = listedRoomCode;
+  stopRoomListing(true);
+  lobbyChannel = null;
+  // Only the host's own listing is removed: a guest leaving mustn't delist a room that still has its host
+  if (db && roomCode && isHost && !wasListed) db.ref('rooms/' + roomCode).remove();
 }
 
 function olLoadPublicRooms() {
@@ -3882,13 +3930,14 @@ function olStartGame() {
   if (total < 2) return;
   olSlotMap = st.seated.map(function(p, i) { return { clientId: p.clientId, name: p.name, slot: i }; });
   olWaitList = st.waiting.map(function(p) { return { clientId: p.clientId, name: p.name || 'Player' }; });
-  channel.publish('setup', { size: olSize, numPlayers: total, numAIs: olAIs, numHumans: st.seated.length, slotMap: olSlotMap, waitList: olWaitList });
+  channel.publish('setup', { size: olSize, numPlayers: total, numAIs: olAIs, numHumans: st.seated.length, slotMap: olSlotMap, waitList: olWaitList, visibility: olVisibility });
 }
 
 function onOLSetup(msg) {
   var d = msg.data;
   olSlotMap = d.slotMap;
   olWaitList = d.waitList || [];
+  if (d.visibility) olVisibility = d.visibility; // so a new host keeps a private room private
   SIZE = d.size; NUM_PLAYERS = d.numPlayers; NUM_AIS = d.numAIs;
   NUM_HUMANS = d.numHumans;
   mySlot = -1;
@@ -4393,7 +4442,7 @@ function olLeave() {
   olLeaveLobbyChannel();
   clearActiveRoomRecord();
   showRoomChatTab(false);
-  if (channel) { try { channel.presence.leave(); channel.detach(); } catch(e) {} channel = null; }
+  if (channel) { try { channel.presence.unsubscribe(); channel.unsubscribe(); channel.presence.leave(); channel.detach(); } catch(e) {} channel = null; }
   gameMode = 'local'; mySlot = -1;
   setDisplay('online-info', 'none');
   var paBtn = document.getElementById('play-again-btn');
@@ -5413,6 +5462,7 @@ function transferHost(targetClientId, targetName) {
   if (!isHost || !channel) return;
   if (!confirm('Transfer host to ' + (targetName || targetClientId) + '?')) return;
   isHost = false;
+  stopRoomListing(false); // the new host lists it under their name
   channel.presence.update({ name: myName, host: false, spectator: isSpectator });
   channel.publish('hostmigrate', { newHostId: targetClientId, newHostName: targetName || '' });
 }
@@ -5444,6 +5494,8 @@ function onHostMigrate(msg) {
   if (typeof updateOLLobby === 'function') updateOLLobby();
   // AIs are driven by the host — if it's an AI's turn, the new host has to play it
   if (isHost && !wasHost && gameStarted && board && !animating) olScheduleAI();
+  // Keep the room in the public list (the old host's listing went with them)
+  if (isHost && !wasHost) olEnterLobby(onlinePlayers.length || 1, gameStarted);
 }
 
 // ======== DISCONNECT GRACE PERIOD (host-authoritative) ========
@@ -5526,6 +5578,7 @@ function tryAutoRejoinActiveRoom() {
 }
 
 function onPlayerDisconnect(member) {
+  if (!channel) return;
   var cid = member.clientId;
 
   if (isHost && gameStarted && board) {
@@ -5672,7 +5725,7 @@ function onRequestSync(msg) {
       tournamentActive: tournamentActive, tournamentScores: tournamentScores, tournamentRound: tournamentRound,
       lastPlaceWins: lastPlaceWins,
       randomizeEnabled: randomizeEnabled, orderSeed: orderSeed,
-      waitList: olWaitList, humansAllowed: olHumans,
+      waitList: olWaitList, humansAllowed: olHumans, visibility: olVisibility,
       isAIPlayer: isAIPlayer.slice(), aiDiffs: aiDiffCache.map,
       slotMap: olSlotMapStored,
       gameStarted: true
@@ -5790,6 +5843,7 @@ function onSyncReceived(msg) {
   else if (!olSlotMapStored) olSlotMapStored = [];
   if (d.waitList) olWaitList = d.waitList;
   if (d.humansAllowed !== undefined) olHumans = d.humansAllowed;
+  if (d.visibility) olVisibility = d.visibility;
   olAIs = NUM_AIS;
 
   if (gotSlot) {
@@ -5825,6 +5879,7 @@ function onSyncReceived(msg) {
 // When a late joiner connects and game is already running, request sync
 var _origUpdateOLLobby = updateOLLobby;
 updateOLLobby = function() {
+  if (!channel) return; // our own "left" event can arrive after we've left the room
   channel.presence.get(function(err, members) {
     if (err) return;
     olLastMembers = members;
@@ -6121,11 +6176,14 @@ function loadMainPublicRooms() {
   // Also check Firebase for persistent rooms
   if (db) {
     db.ref('rooms').once('value', function(snap) {
-      if (roomsRendered) return;
       var rooms = [];
       snap.forEach(function(child) {
-        var d = child.val(); d.roomCode = child.key; rooms.push(d);
+        var d = child.val() || {}; d.roomCode = child.key;
+        if (isStaleRoom(d)) { deleteStaleRoom(child.key); return; }
+        if (d.playerCount === 0) return;
+        rooms.push(d);
       });
+      if (roomsRendered) return; // Ably already answered — the cleanup above still ran
       renderRooms(rooms);
     });
   }
