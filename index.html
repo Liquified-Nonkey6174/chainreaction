@@ -4407,7 +4407,11 @@ function computeRatingChanges(players, order) {
   order.forEach(function(g, gi) { g.forEach(function(i) { place[i] = gi; }); });
   return players.map(function(p, i) {
     if (p.ai) return null;
-    var K = (p.games < 10 ? 48 : 32) / Math.max(1, N - 1), d = 0;
+    // K is shared between the opponents but grows with how many there are (log2), so
+    // coming first out of 100 counts for more than first out of 4: x1 for 1 opponent, x2
+    // for 2, x2.6 for 3, x4.3 for 10, x7.6 for 99. Losing works the same way round.
+    var opp = Math.max(1, N - 1);
+    var K = (p.games < 10 ? 48 : 32) * (1 + Math.log2(opp)) / opp, d = 0;
     for (var j = 0; j < N; j++) {
       if (j === i) continue;
       var S = place[i] < place[j] ? 1 : place[i] === place[j] ? 0.5 : 0;

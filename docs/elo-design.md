@@ -17,8 +17,8 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
   explosion draw with each other).
 - Treat the game as a 1v1 result against every other player: finishing above someone is a win,
   below is a loss.
-- Each pair uses the normal Elo update, with K divided by (players - 1), so big games don't swing
-  ratings more than small ones. Changes across the whole game add up to zero.
+- Each pair uses the normal Elo update with K shared between the opponents but scaled up by
+  (1 + log2(opponents)), so a bigger game counts for more: x1 for 1 opponent, x2.6 for 3, x7.6 for 99.
 - Example (K = 32, 4 players): A (1500) wins ahead of B (1600), C (1400), D (1500):
   +6.8 vs B, +3.8 vs C, +5.3 vs D = about +16.
 
