@@ -4352,7 +4352,8 @@ function isProvisional(rec, cat) { return gamesOf(rec, cat) < 10; }
 
 function loadMyRatings(cb) {
   if (!db || !myUserId) { renderMyRating(); if (cb) cb(); return; }
-  db.ref('ratings/' + myUserId).once('value', function(snap) { myRatings = snap.val() || {}; renderMyRating(); if (cb) cb(); });
+  db.ref('ratings/' + myUserId).once('value', function(snap) { myRatings = snap.val() || {}; renderMyRating(); if (cb) cb(); },
+    function(err) { console.warn('Could not read your rating:', err); if (cb) cb(); });
 }
 // Your ratings, always shown in the top bar: 1v1 · multiplayer ("?" while provisional)
 function renderMyRating() {
@@ -4367,7 +4368,8 @@ function loadRatingsFor(uids, cb) {
   if (!db) { if (cb) cb(); return; }
   var left = uids.length; if (!left) { if (cb) cb(); return; }
   uids.forEach(function(u) {
-    db.ref('ratings/' + u).once('value', function(snap) { ratingsByUid[u] = snap.val() || {}; if (--left === 0 && cb) cb(); });
+    db.ref('ratings/' + u).once('value', function(snap) { ratingsByUid[u] = snap.val() || {}; if (--left === 0 && cb) cb(); },
+      function(err) { ratedDbError(err, 'read players\' ratings'); });
   });
 }
 // When an online game starts: fetch everyone's ratings for their tags
@@ -4416,6 +4418,20 @@ function computeRatingChanges(players, order) {
   });
 }
 
+// A database step in the rating flow failed (most often: the Firebase rules don't allow the
+// "ratings" / "ratedGames" paths). Say so instead of waiting forever.
+var ratedFailed = false;
+function ratedDbError(err, what) {
+  if (ratedFailed) return;
+  ratedFailed = true;
+  var code = (err && (err.code || err.message)) || String(err || 'unknown error');
+  console.warn('Rating: ' + what + ' failed:', err);
+  var denied = /permission/i.test(code);
+  setRatedNote('Not rated: ' + (denied ? 'the database isn\'t allowing ratings to be saved (its rules need entries for <b>ratings</b> and <b>ratedGames</b>)'
+                                         : 'couldn\'t ' + what + ' (' + escHtml(code) + ')'));
+  stopRatedWatch();
+}
+
 function setRatedNote(html) {
   var card = document.querySelector('.win-card'); if (!card) return;
   var el = $('rated-note');
@@ -4458,11 +4474,14 @@ function ratedGameFinished() {
   var sig = JSON.stringify(result);
   var ref = db.ref('ratedGames/' + olGameId);
   var meSeated = localGame || (mySlot >= 0 && !isSpectator && !isAIPlayer[mySlot]);
-  if (meSeated) ref.child('reports/' + myUserId).set({ sig: sig, name: myName || '', ts: firebase.database.ServerValue.TIMESTAMP });
+  ratedFailed = false;
+  if (meSeated) ref.child('reports/' + myUserId).set({ sig: sig, name: myName || '', ts: firebase.database.ServerValue.TIMESTAMP })
+    .catch(function(err) { ratedDbError(err, 'send the result'); });
   // everyone who didn't forfeit has to confirm
   var expected = humans.filter(function(h) { return !(elimInfo[h.slot] && elimInfo[h.slot].isForfeit); }).map(function(h) { return h.uid; });
   setRatedNote('⚖️ ' + RATING_CATS[cat] + ' rated game — ' + (expected.length > 1 ? 'waiting for everyone to confirm the result…' : 'updating your rating…'));
   var fn = function(snap) {
+    if (ratedFailed) return; // an error message is already showing
     var d = snap.val() || {}, reports = d.reports || {};
     if (d.applied && d.applied.changes) {
       var mine = d.applied.changes[myUserId];
@@ -4475,18 +4494,23 @@ function ratedGameFinished() {
     if (Object.keys(sigs).length > 1) { setRatedNote('Not rated: the players\' results didn\'t match'); stopRatedWatch(); return; }
     var have = expected.filter(function(u) { return reports[u]; }).length;
     if (have === expected.length && sigs[sig]) applyRatedGame(ref, result);
-    else if (!d.applied) setRatedNote('⚖️ ' + RATING_CATS[cat] + ' rated game — ' + have + ' of ' + expected.length + ' players confirmed…');
+    else if (!d.applied) setRatedNote('⚖️ ' + RATING_CATS[cat] + ' rated game — ' + (expected.length > 1 ? have + ' of ' + expected.length + ' players confirmed…' : 'updating your rating…'));
   };
-  ref.on('value', fn);
+  ref.on('value', fn, function(err) { ratedDbError(err, 'read the game\'s results'); });
   ratedWatch = { ref: ref, fn: fn, timer: setTimeout(function() {
-    ref.once('value', function(snap) { var d = snap.val() || {}; if (!d.applied) setRatedNote('Not rated: not everyone confirmed the result'); stopRatedWatch(); });
+    // nothing settled in time (also covers a read that never answers)
+    if (ratedFailed) return;
+    var note = $('rated-note');
+    if (note && !/rating: \d/.test(note.textContent)) setRatedNote(expected.length > 1 ? 'Not rated: not everyone confirmed the result in time' : 'Not rated: the ratings server didn\'t answer in time');
+    stopRatedWatch();
   }, 45000) };
 }
 
 // The first client to claim the game applies the rating changes for everyone
 function applyRatedGame(ref, result) {
   ref.child('applied').transaction(function(cur) { return cur ? undefined : { by: myUserId, ts: Date.now() }; }, function(err, committed) {
-    if (err || !committed) return;
+    if (err) { ratedDbError(err, 'claim the game'); return; }
+    if (!committed) return;
     var uids = result.players.filter(function(x) { return x.indexOf('AI:') !== 0; });
     loadRatingsFor(uids, function() {
       var players = result.players.map(function(x) {
@@ -4502,9 +4526,9 @@ function applyRatedGame(ref, result) {
         var nm = (olSlotMapStored || []).filter(function(s) { return s.userId === p.uid; })[0];
         upd.name = (nm && nm.name) || (p.uid === myUserId && (myUsername || myName)) || rec.name || 'Player';
         upd.updated = firebase.database.ServerValue.TIMESTAMP;
-        db.ref('ratings/' + p.uid).update(upd);
+        db.ref('ratings/' + p.uid).update(upd).catch(function(err) { ratedDbError(err, 'save the new ratings'); });
       });
-      ref.child('applied').update({ changes: changes });
+      ref.child('applied').update({ changes: changes }).catch(function(err) { ratedDbError(err, 'save the rating changes'); });
     });
   });
 }

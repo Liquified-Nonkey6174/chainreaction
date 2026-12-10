@@ -32,7 +32,20 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
   account id travels in the room's presence data and the seat list.
 - K = 48 for the first 10 rated games (provisional, shown with "?"), then 32; divided by
   (players - 1).
-- Suggested database rule for a faster leaderboard: `"ratings": { ".indexOn": ["r1/rating", "rm/rating"] }`.
+- **Firebase rules needed** (merge into the existing rules, next to `chat`, `rooms`, `users`...):
+
+  ```json
+  "ratings": {
+    ".read": true,
+    ".indexOn": ["r1/rating", "rm/rating"],
+    "$uid": { ".write": true }
+  },
+  "ratedGames": {
+    "$gameId": { ".read": true, ".write": true }
+  }
+  ```
+
+  Without them the win screen says "Not rated: the database isn't allowing ratings to be saved".
 
 ## Rated AIs
 - AIs have fixed ratings that never change; they anchor the scale.
