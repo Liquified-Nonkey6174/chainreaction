@@ -1567,6 +1567,8 @@ var WIN_WORKER_SRC = [
   '  var own = [], hot = [];',
   '  for (var i = 0; i < st.own.length; i++) if (st.own[i] === me) { own.push(i); if (st.dots[i] === 3) hot.push(i); }',
   '  if (!own.length) return -1;',
+  '  // a winning move (knocks everyone else out) is always played: no randomness',
+  '  if (!lpw) for (var h = 0; h < hot.length; h++) { var c2 = counts(I.applyClick(st, size, np, hot[h]), np), others = 0; for (var o = 0; o < np; o++) if (o !== me && c2[o]) others++; if (!others) return hot[h]; }',
   '  if (Math.random() < 0.12) return own[Math.floor(Math.random() * own.length)];',
   '  var cands = own;',
   '  if (own.length > 10) { cands = hot.slice(0, 6); while (cands.length < 10) cands.push(own[Math.floor(Math.random() * own.length)]); }',
@@ -1637,8 +1639,9 @@ function getWinWorker() {
     var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC], { type: 'text/javascript' }));
     winWorker = new Worker(url);
     winWorker.onmessage = function(e) {
-      var d = e.data; if (d.id !== winJobId || !d.total) return;
-      winChance = d.wins.map(function(w) { return w / d.total; }); winChanceN = d.total;
+      // one update per round: only the finished estimate is shown
+      var d = e.data; if (d.id !== winJobId || !d.total || !d.done) return;
+      winChance = d.wins.map(function(w) { return w / d.total; }); winChanceN = d.total; winRound = winJobRound[d.id] || roundNum;
       tournChance = d.twins ? d.twins.map(function(w) { return w / d.total; }) : null;
       renderWinBar(); updateWinTags();
     };
@@ -1647,17 +1650,14 @@ function getWinWorker() {
   return winWorker;
 }
 
-var winLastStart = 0, winThrottle = null;
+// Win chances are worked out once per round, from the position when the round starts (and
+// shown until the next round). Rounds can follow each other quickly (AIs, Turbo), so at most
+// one estimate starts every 0.6s; a waiting round-start position is sent when it's due.
+var winLastStart = 0, winThrottle = null, winPendingJob = null, winRound = 0;
 function requestWinChance() {
-  clearTimeout(winThrottle); winThrottle = null;
+  clearTimeout(winThrottle); winThrottle = null; winPendingJob = null;
   if (!PREFS.winBar || playgroundMode || !gameStarted || !board || gameIsOver()) { winJobId++; winChance = null; tournChance = null; renderWinBar(); return; }
   if (!allPlaced()) { winJobId++; winChance = null; tournChance = null; renderWinBar('Win chances appear once everyone has placed'); return; }
-  // Fast games (AIs, Turbo) can move many times a second: start at most one estimate every
-  // 0.6s, always for the latest position, and keep showing the last one meanwhile.
-  var since = Date.now() - winLastStart;
-  if (since < 600) { winThrottle = setTimeout(requestWinChance, 600 - since); return; }
-  winLastStart = Date.now();
-  winJobId++;
   // Last Place Wins: once someone (not a forfeit) is out first, the winner is settled
   // (in a tournament the rest of the finishing order still matters, so keep simulating)
   var lpwSettled = false;
@@ -1665,12 +1665,12 @@ function requestWinChance() {
     var settled = rankedEntries().filter(function(e) { var inf = elimInfo[e.pi]; return !(inf && (inf.isForfeit || inf.isWinner)); });
     lpwSettled = settled.length > 0;
     if (settled.length && !tournamentActive) {
-      tournChance = null;
+      winJobId++; tournChance = null; winRound = roundNum;
       winChance = []; for (var i = 0; i < NUM_PLAYERS; i++) winChance.push(i === settled[0].pi ? 1 : 0);
       winChanceN = 0; renderWinBar(); updateWinTags(); return;
     }
   }
-  var wk = getWinWorker(); if (!wk) { renderWinBar(); return; }
+  // snapshot of the round-start position
   var own = [], dots = [];
   for (var r = 0; r < SIZE; r++) for (var c = 0; c < SIZE; c++) { own.push(board[r][c].owner); dots.push(board[r][c].dots); }
   var queue = [turn].concat(turnQueue).filter(function(p) { return alive[p]; });
@@ -1685,10 +1685,20 @@ function requestWinChance() {
     for (var k2 in tournamentScores) if (!here[k2] && tournamentScores[k2].points > extraMax) extraMax = tournamentScores[k2].points;
     tour = { pts: pts, extraMax: extraMax, table: TOURNAMENT_POINTS };
   }
-  wk.postMessage({ id: winJobId, size: SIZE, np: NUM_PLAYERS, own: own, dots: dots, queue: queue, randomize: !!randomizeEnabled,
-                   lpw: !!lastPlaceWins, lpwSettled: lpwSettled, elimOrder: elimOrder.slice(), forfeit: forfeitFlags, tour: tour,
-                   budget: SIZE <= 10 ? 1200 : 1800, maxRollouts: 4000 });
+  var job = { size: SIZE, np: NUM_PLAYERS, own: own, dots: dots, queue: queue, randomize: !!randomizeEnabled, round: roundNum,
+              lpw: !!lastPlaceWins, lpwSettled: lpwSettled, elimOrder: elimOrder.slice(), forfeit: forfeitFlags, tour: tour,
+              budget: SIZE <= 10 ? 1200 : 1800, maxRollouts: 4000 };
+  var since = Date.now() - winLastStart;
+  if (since < 600) { winPendingJob = job; winThrottle = setTimeout(function() { var j = winPendingJob; winPendingJob = null; if (j && !gameIsOver()) sendWinJob(j); }, 600 - since); return; }
+  sendWinJob(job);
 }
+function sendWinJob(job) {
+  var wk = getWinWorker(); if (!wk) { renderWinBar(); return; }
+  winLastStart = Date.now();
+  winJobId++; job.id = winJobId; winJobRound[winJobId] = job.round;
+  wk.postMessage(job);
+}
+var winJobRound = {};
 
 function renderWinBar(msg) {
   var el = $('winbar'); if (!el) return;
@@ -1701,7 +1711,7 @@ function renderWinBar(msg) {
     var pct = winChance[i] * 100, lbl = pct >= 99.5 ? '100%' : pct < 1 ? '<1%' : Math.round(pct) + '%';
     return '<div class="wb-seg" style="flex-basis:' + pct.toFixed(2) + '%;background:' + PC(i).dot + ';color:' + PC(i).dotCol + '" title="' + escHtml(PN(i)) + ': ' + lbl + '">' + (pct >= 9 ? lbl : '') + '</div>';
   }).join('');
-  el.innerHTML = '<div class="wb-cap">' + (lastPlaceWins ? 'Chance to be out first' : 'Win chance') + ' <span class="wb-note">(estimate' + (winChanceN ? ' from ' + winChanceN + ' simulated games' : '') + ')</span></div><div class="wb-track">' + segs + '</div>' +
+  el.innerHTML = '<div class="wb-cap">' + (lastPlaceWins ? 'Chance to be out first' : 'Win chance') + ' <span class="wb-note">(start of round ' + winRound + (winChanceN ? ', from ' + winChanceN + ' simulated games' : '') + ')</span></div><div class="wb-track">' + segs + '</div>' +
     (tournamentActive && tournChance ? '<div class="wb-cap" style="margin-top:6px;">\ud83c\udfc6 Chance to lead the tournament after this game</div><div class="wb-track">' + winSegs(tournChance) + '</div>' : '');
 }
 function winSegs(ch) {
@@ -3614,17 +3624,19 @@ function advanceTurn() {
   moveNum++;
   // Remove dead players from queue
   turnQueue = turnQueue.filter(function(p) { return alive[p]; });
+  var newRound = false;
   if (turnQueue.length === 0) {
     // New round
     roundNum++;
     buildTurnQueue();
+    newRound = true;
   }
   if (turnQueue.length > 0) {
     turn = turnQueue.shift();
   }
   renderPlayerBar();
   updateUI();
-  requestWinChance();
+  if (newRound) requestWinChance();
   if (isAI(turn) && alive[turn]) scheduleLocalAI(Math.round((SIZE >= 20 ? 80 : 350) * speedMul()));
 }
 
@@ -5365,16 +5377,18 @@ function olExecuteMove(r, c, cb) {
 function olAdvanceTurn() {
   moveNum++;
   turnQueue = turnQueue.filter(function(p) { return alive[p]; });
+  var newRound = false;
   if (turnQueue.length === 0) {
     roundNum++;
     buildTurnQueue();
+    newRound = true;
   }
   if (turnQueue.length > 0) {
     turn = turnQueue.shift();
   }
   renderPlayerBar();
   updateOLUI();
-  requestWinChance();
+  if (newRound) requestWinChance();
   olScheduleAI();
 }
 
