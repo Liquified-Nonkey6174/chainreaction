@@ -3,13 +3,13 @@
 Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
 
 ## Decisions
-- **Online games only.** Local games and games where one person controls several players don't count.
 - **Two ratings per player:** one for 1v1 games, one for multiplayer (3+ players).
 - **Trust: agreement check.** Every player in a finished game reports the result; it only counts
   when all reports match. (The database is world-writable, so this stops casual cheating, not a
   determined cheater.)
 - **One rating for all board sizes.**
-- Only games with **at least 2 people** are rated (with one person the agreement check means nothing); AIs in a rated game count at their fixed rating.
+- Rated: **online games**, and **local games with exactly one person against AIs** (several people on one device aren't rated). AIs count at their fixed rating. With one person there's nobody to cross-check, so those results are taken as reported.
+- Your two ratings are always shown in the top bar (click for the leaderboards).
 
 ## How a multiplayer game is rated (pairwise Elo)
 - Use the finishing order (the same `rankedEntries()` order the leaderboard uses; Last Place Wins

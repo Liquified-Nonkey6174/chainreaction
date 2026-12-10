@@ -721,6 +721,8 @@
   .r-up { color: #2c8a3a; font-weight: 800; }
   .r-down { color: #c0392b; font-weight: 800; }
   .diff-elo { font-size: 0.82em; opacity: 0.6; font-weight: 600; margin-left: 2px; }
+  .username-bar .my-rating { font-weight: 800; white-space: nowrap; }
+  .username-bar .my-rating .mr-sep { opacity: 0.6; }
   .player-tag .rating-badge { font-size: 9px; font-weight: 700; opacity: 0.6; margin-left: 3px; }
 </style>
 </head>
@@ -2668,7 +2670,7 @@ function resetGame() {
 
 function startGameWithColours() {
   gameStarted = true;
-  if (gameMode !== 'online') orderSeed = newOrderSeed();
+  if (gameMode !== 'online') { orderSeed = newOrderSeed(); olGameId = 'local-' + (myUserId || 'u') + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
   initBoard(); applyCellSize(); renderGrid(); renderPlayerBar(); renderSideLB(); updateUI();
   updateTournamentBar();
   if (isAI(turn)) scheduleLocalAI(400);
@@ -3790,7 +3792,7 @@ function showWin(p) {
   winJobId++; winChance = null; setDisplay('winbar', 'none');
   var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
   var oldWL = $('win-waitlist'); if (oldWL) oldWL.remove();
-  stopRatedWatch(); setRatedNote(null);
+  try { ratedGameFinished(); } catch (e) { console.warn('rating failed', e); }
   var paBtn = document.getElementById('play-again-btn');
   recordTournamentRound();
   renderSideTournamentLB();
@@ -4349,8 +4351,17 @@ function gamesOf(rec, cat) { return (rec && rec[cat] && rec[cat].games) || 0; }
 function isProvisional(rec, cat) { return gamesOf(rec, cat) < 10; }
 
 function loadMyRatings(cb) {
-  if (!db || !myUserId) { if (cb) cb(); return; }
-  db.ref('ratings/' + myUserId).once('value', function(snap) { myRatings = snap.val() || {}; if (cb) cb(); });
+  if (!db || !myUserId) { renderMyRating(); if (cb) cb(); return; }
+  db.ref('ratings/' + myUserId).once('value', function(snap) { myRatings = snap.val() || {}; renderMyRating(); if (cb) cb(); });
+}
+// Your ratings, always shown in the top bar: 1v1 · multiplayer ("?" while provisional)
+function renderMyRating() {
+  var el = $('my-rating'); if (!el) return;
+  if (!db || !myRatings) { el.style.display = 'none'; return; }
+  var fmt = function(cat) { return Math.round(ratingOf(myRatings, cat)) + (isProvisional(myRatings, cat) ? '?' : ''); };
+  el.innerHTML = '⚖️ ' + fmt('r1') + ' <span class="mr-sep">·</span> ' + fmt('rm');
+  el.title = 'Your ratings — 1v1: ' + fmt('r1') + ' (' + gamesOf(myRatings, 'r1') + ' games), multiplayer: ' + fmt('rm') + ' (' + gamesOf(myRatings, 'rm') + ' games). ? = provisional. Click for the leaderboards.';
+  el.style.display = '';
 }
 function loadRatingsFor(uids, cb) {
   if (!db) { if (cb) cb(); return; }
@@ -4420,29 +4431,37 @@ function stopRatedWatch() {
 }
 
 // Called on every client when an online game ends
+// Rated: online games, and local games with exactly one person against AIs (one person
+// controlling several players locally isn't rated). With one person there's nobody to
+// cross-check, so that result is taken as reported.
 function ratedGameFinished() {
   stopRatedWatch();
   setRatedNote(null);
-  if (gameMode !== 'online') return;
+  if (gameMode !== 'online' && gameMode !== 'local') return;
+  if (!olGameId || playgroundMode) return;
+  var localGame = gameMode === 'local';
+  var humanSlots = []; for (var hs = 0; hs < NUM_PLAYERS; hs++) if (!isAIPlayer[hs]) humanSlots.push(hs);
+  if (localGame && (humanSlots.length !== 1 || NUM_PLAYERS < 2)) return; // several people on one device: not rated
   if (!db) { setRatedNote('Not rated: the ratings server isn\'t reachable'); return; }
-  if (!olGameId) return;
-  var seats = {}; (olSlotMapStored || []).forEach(function(x) { if (x.slot < NUM_PLAYERS) seats[x.slot] = x; });
+  var seats = {};
+  if (localGame) seats[humanSlots[0]] = { userId: myUserId, name: myUsername || PN(humanSlots[0]), slot: humanSlots[0] };
+  else (olSlotMapStored || []).forEach(function(x) { if (x.slot < NUM_PLAYERS) seats[x.slot] = x; });
   var players = [], humans = [];
   for (var i = 0; i < NUM_PLAYERS; i++) {
     if (isAIPlayer[i]) players.push({ ai: aiDiffForSlot(i) });
     else { var e = seats[i] || {}; players.push({ uid: e.userId || null, name: PN(i) }); humans.push({ slot: i, uid: e.userId || null }); }
   }
-  if (humans.length < 2) { setRatedNote('Not rated: rated games need at least 2 people'); return; }
+  if (!humans.length) return;
   if (humans.some(function(h) { return !h.uid; })) { setRatedNote('Not rated: a player\'s game needs refreshing first'); return; }
   var cat = ratingCat(NUM_PLAYERS);
   var result = { cat: cat, order: ratingOrderGroups(), players: players.map(function(p) { return p.ai ? 'AI:' + p.ai : p.uid; }) };
   var sig = JSON.stringify(result);
   var ref = db.ref('ratedGames/' + olGameId);
-  var meSeated = mySlot >= 0 && !isSpectator && !isAIPlayer[mySlot];
+  var meSeated = localGame || (mySlot >= 0 && !isSpectator && !isAIPlayer[mySlot]);
   if (meSeated) ref.child('reports/' + myUserId).set({ sig: sig, name: myName || '', ts: firebase.database.ServerValue.TIMESTAMP });
   // everyone who didn't forfeit has to confirm
   var expected = humans.filter(function(h) { return !(elimInfo[h.slot] && elimInfo[h.slot].isForfeit); }).map(function(h) { return h.uid; });
-  setRatedNote('⚖️ ' + RATING_CATS[cat] + ' rated game — waiting for everyone to confirm the result…');
+  setRatedNote('⚖️ ' + RATING_CATS[cat] + ' rated game — ' + (expected.length > 1 ? 'waiting for everyone to confirm the result…' : 'updating your rating…'));
   var fn = function(snap) {
     var d = snap.val() || {}, reports = d.reports || {};
     if (d.applied && d.applied.changes) {
@@ -4481,7 +4500,7 @@ function applyRatedGame(ref, result) {
         changes[p.uid] = { before: c.before, after: c.after };
         var upd = {}; upd[result.cat] = { rating: c.after, games: (cur.games || 0) + 1, wins: (cur.wins || 0) + (c.won ? 1 : 0), best: Math.max(cur.best || RATING_START, c.after) };
         var nm = (olSlotMapStored || []).filter(function(s) { return s.userId === p.uid; })[0];
-        upd.name = (nm && nm.name) || rec.name || 'Player';
+        upd.name = (nm && nm.name) || (p.uid === myUserId && (myUsername || myName)) || rec.name || 'Player';
         upd.updated = firebase.database.ServerValue.TIMESTAMP;
         db.ref('ratings/' + p.uid).update(upd);
       });
@@ -4501,7 +4520,7 @@ function renderRatingsSection() {
   };
   var aiLine = AI_DIFFICULTIES.map(function(d) { return AI_DIFFICULTY_LABELS[d] + ' ' + AI_RATINGS[d]; }).join(' · ');
   el.innerHTML = '<div class="win-stats" style="text-align:center;">Your ratings — ' + mine('r1') + ' · ' + mine('rm') +
-    '<br><span style="opacity:0.75">Online games with 2+ people are rated. AI ratings: ' + aiLine + '</span></div>' +
+    '<br><span style="opacity:0.75">Rated: online games, and local games with just you against AIs. AI ratings: ' + aiLine + '</span></div>' +
     '<div class="set-row" style="justify-content:center;margin:6px 0;">' +
     ['r1', 'rm'].map(function(c) { return '<button class="sbtn' + (ratingsTab === c ? ' active' : '') + '" onclick="ratingsTab=\'' + c + '\';renderRatingsSection()">' + RATING_CATS[c] + ' leaderboard</button>'; }).join('') +
     '</div><div id="ratings-lb" style="font-size:12px;opacity:0.7;text-align:center;">Loading…</div>';
@@ -6232,15 +6251,16 @@ function promptUsername() {
   inp.value = '';
   inp.placeholder = 'Enter username';
   disp.textContent = '';
-  btn.textContent = 'Set username';
+  btn.innerHTML = 'Set<span class="ub-long"> username</span>';
   usernameEditing = true;
   inp.onkeydown = function(e) { if (e.key === 'Enter') setUsername(); };
 }
 
 function showUsername(name) {
+  try { if (typeof loadMyRatings === 'function') loadMyRatings(); } catch (e) {}
   var disp = $('uname-display'); if (disp) disp.textContent = name;
   setDisplay('uname-input', 'none');
-  var btn = $('uname-btn'); if (btn) btn.textContent = 'Change username';
+  var btn = $('uname-btn'); if (btn) btn.innerHTML = 'Change<span class="ub-long"> username</span>';
   usernameEditing = false;
 }
 
@@ -7525,7 +7545,8 @@ function loadMainPublicRooms() {
 <div class="username-bar" id="username-bar">
   <span class="uname-display" id="uname-display"></span>
   <input type="text" id="uname-input" placeholder="Enter username" maxlength="16">
-  <button class="set-btn" id="uname-btn" onclick="toggleUsernameEdit()">Set username</button>
+  <button class="set-btn" id="uname-btn" onclick="toggleUsernameEdit()">Set<span class="ub-long"> username</span></button>
+  <button class="set-btn my-rating" id="my-rating" onclick="openStats()" style="display:none;" title="Your ratings — click for the leaderboards"></button>
   <button class="set-btn" id="settings-btn" onclick="openSettings()" title="Display settings (S)" aria-label="Settings">⚙️</button>
   <button class="set-btn" id="email-signin-btn" onclick="toggleEmailForm()" style="background:rgba(255,255,255,0.35);" title="Optional: protect your username with an email account">✉️<span class="ub-long"> Email account</span></button>
   <button class="set-btn" id="google-signout-btn" onclick="signOutGoogle()" style="display:none;background:rgba(255,255,255,0.2);">Sign out</button>
