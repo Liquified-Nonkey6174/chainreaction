@@ -1,6 +1,6 @@
 # Ratings (Elo) — design notes
 
-Status: agreed, not built yet.
+Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
 
 ## Decisions
 - **Online games only.** Local games and games where one person controls several players don't count.
@@ -8,7 +8,8 @@ Status: agreed, not built yet.
 - **Trust: agreement check.** Every player in a finished game reports the result; it only counts
   when all reports match. (The database is world-writable, so this stops casual cheating, not a
   determined cheater.)
-- Still open: whether board size gets its own rating (suggested: no, one rating for all sizes).
+- **One rating for all board sizes.**
+- Only games with **at least 2 people** are rated (with one person the agreement check means nothing); AIs in a rated game count at their fixed rating.
 
 ## How a multiplayer game is rated (pairwise Elo)
 - Use the finishing order (the same `rankedEntries()` order the leaderboard uses; Last Place Wins
@@ -21,9 +22,23 @@ Status: agreed, not built yet.
 - Example (K = 32, 4 players): A (1500) wins ahead of B (1600), C (1400), D (1500):
   +6.8 vs B, +3.8 vs C, +5.3 vs D = about +16.
 
+## How it's stored (Firebase)
+- `ratings/{userId}`: `{ name, r1: {rating, games, wins, best}, rm: {...}, updated }` (r1 = 1v1, rm = multiplayer). Start: 1200.
+- `ratedGames/{gameId}/reports/{userId}`: each player's finishing order + who played, as one string.
+- `ratedGames/{gameId}/applied`: claimed with a transaction by the first client that sees every
+  expected report match; that client writes the new ratings and `applied/changes` (before/after
+  per player), which every client shows on its win screen.
+- The host gives each game an id (`gameId` in the start / new-game messages). Each player's
+  account id travels in the room's presence data and the seat list.
+- K = 48 for the first 10 rated games (provisional, shown with "?"), then 32; divided by
+  (players - 1).
+- Suggested database rule for a faster leaderboard: `"ratings": { ".indexOn": ["r1/rating", "rm/rating"] }`.
+
 ## Rated AIs
 - AIs have fixed ratings that never change; they anchor the scale.
-- Each difficulty's rating is found by simulating thousands of AI-vs-AI games headlessly.
+- Each difficulty's rating was found from ~1,600 AI-vs-AI 1v1 games (5x5 and 8x8), Human
+  anchored at 1200: Dumbass 490, Subhuman 530, Random 640, Human 1200, Smart 1250, Smartass 2100.
+  (Subhuman is weaker than Random; Smartass almost never loses, so its number is the least exact.)
 - In-between strengths (e.g. "1300 AI") by blending, e.g. Smartass with a chance of a random move,
   calibrated the same way. Lets the game offer "play an AI near my rating".
 

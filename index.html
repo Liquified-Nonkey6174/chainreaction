@@ -715,6 +715,13 @@
   .tut-hint { display: inline-block; margin: 8px auto 0; padding: 6px 14px; border-radius: 14px; background: rgba(255,255,255,0.22); border: 1px solid rgba(255,255,255,0.35);
               font-size: 12.5px; font-weight: 700; cursor: pointer; animation: tut-soft 2s ease-in-out infinite; }
   #main-menu .tut-hint { display: table; }
+
+  /* ratings */
+  .rated-note { font-size: 12.5px; color: var(--text-dark); background: #f6f0ec; border-radius: 12px; padding: 7px 10px; margin: 4px 0 10px; }
+  .r-up { color: #2c8a3a; font-weight: 800; }
+  .r-down { color: #c0392b; font-weight: 800; }
+  .diff-elo { font-size: 0.82em; opacity: 0.6; font-weight: 600; margin-left: 2px; }
+  .player-tag .rating-badge { font-size: 9px; font-weight: 700; opacity: 0.6; margin-left: 3px; }
 </style>
 </head>
 <body>
@@ -1503,7 +1510,7 @@ function recordLifetime(winner) {
   try { localStorage.setItem('cr-lifetime', JSON.stringify(L)); } catch (e) {}
 }
 var statsSort = 'wins';
-function openStats() { setDisplay('stats-panel', ''); renderStatsPanel(); }
+function openStats() { setDisplay('stats-panel', ''); renderStatsPanel(); renderRatingsSection(); loadMyRatings(renderRatingsSection); }
 function closeStats() { setDisplay('stats-panel', 'none'); }
 function renderStatsPanel() {
   var body = $('stats-body'); if (!body) return;
@@ -2289,7 +2296,8 @@ function buildDifficultyButtons() {
     var d = AI_DIFFICULTIES[i];
     var b = document.createElement('button');
     b.className = 'btn' + (d === AI_DIFFICULTY ? ' active' : '');
-    b.textContent = AI_DIFFICULTY_LABELS[d];
+    b.innerHTML = AI_DIFFICULTY_LABELS[d] + ' <span class="diff-elo">' + AI_RATINGS[d] + '</span>';
+    b.title = AI_DIFFICULTY_LABELS[d] + ' AI \u2014 rated ' + AI_RATINGS[d];
     (function(dd) {
       b.onclick = function() { cancelLocalGameForSettings(); AI_DIFFICULTY = dd; if (dd === 'smartass') ensureSmartassLoaded(); buildDifficultyButtons(); };
     })(d);
@@ -3770,6 +3778,7 @@ function showWin(p) {
   winJobId++; winChance = null; setDisplay('winbar', 'none');
   var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
   var oldWL = $('win-waitlist'); if (oldWL) oldWL.remove();
+  stopRatedWatch(); setRatedNote(null);
   var paBtn = document.getElementById('play-again-btn');
   recordTournamentRound();
   renderSideTournamentLB();
@@ -4304,6 +4313,202 @@ function tutPlay() {
   resetGame();
 }
 
+// ======== RATINGS (Elo) ========
+// See docs/elo-design.md. Online games with at least 2 people are rated; there are two
+// ratings: 1v1 (2-player games) and multiplayer (3+). A multiplayer game is rated as a 1v1
+// result against every other player (finishing above = win, same explosion = draw), with K
+// split between the opponents. Agreement check: every player still in the game reports the
+// finishing order; the ratings only change if all reports match, and one client applies the
+// change (a transaction makes sure it happens once).
+var RATING_START = 1200;
+// Fixed AI ratings, from ~1,600 AI-vs-AI 1v1 games on 5x5 and 8x8 (Human anchored at 1200,
+// the rating new players start at). Smartass almost never loses, so its number is the least exact.
+var AI_RATINGS = /*AI_RATINGS*/ { dumbass: 490, random: 640, subhuman: 530, human: 1200, smart: 1250, smartass: 2100 } /*AI_RATINGS_END*/;
+var RATING_CATS = { r1: '1v1', rm: 'Multiplayer' };
+var olGameId = null;
+var myRatings = null;            // this device's own ratings record
+var ratingsByUid = {};           // cache for players' tags
+var ratedWatch = null;           // { ref, fn, timer }
+
+function newGameId() { return (roomCode || 'room') + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+function ratingCat(np) { return np === 2 ? 'r1' : 'rm'; }
+function ratingOf(rec, cat) { return (rec && rec[cat] && rec[cat].rating) || RATING_START; }
+function gamesOf(rec, cat) { return (rec && rec[cat] && rec[cat].games) || 0; }
+function isProvisional(rec, cat) { return gamesOf(rec, cat) < 10; }
+
+function loadMyRatings(cb) {
+  if (!db || !myUserId) { if (cb) cb(); return; }
+  db.ref('ratings/' + myUserId).once('value', function(snap) { myRatings = snap.val() || {}; if (cb) cb(); });
+}
+function loadRatingsFor(uids, cb) {
+  if (!db) { if (cb) cb(); return; }
+  var left = uids.length; if (!left) { if (cb) cb(); return; }
+  uids.forEach(function(u) {
+    db.ref('ratings/' + u).once('value', function(snap) { ratingsByUid[u] = snap.val() || {}; if (--left === 0 && cb) cb(); });
+  });
+}
+// When an online game starts: fetch everyone's ratings for their tags
+function refreshTableRatings() {
+  if (gameMode !== 'online' || !db) return;
+  var uids = (olSlotMapStored || []).map(function(x) { return x.userId; }).filter(Boolean);
+  loadRatingsFor(uids, function() { try { renderPlayerBar(); } catch (e) {} });
+}
+function ratingTagText(slot) {
+  if (gameMode !== 'online' || !db || isAIPlayer[slot]) return isAIPlayer[slot] && gameMode === 'online' ? String(AI_RATINGS[aiDiffForSlot(slot)] || '') : '';
+  var e = (olSlotMapStored || []).filter(function(x) { return x.slot === slot; })[0];
+  if (!e || !e.userId || !ratingsByUid[e.userId]) return '';
+  var cat = ratingCat(NUM_PLAYERS), rec = ratingsByUid[e.userId];
+  return Math.round(ratingOf(rec, cat)) + (isProvisional(rec, cat) ? '?' : '');
+}
+
+// Finishing order, best first, as groups of tied slots. Players knocked out by the same
+// move draw; forfeits (and disconnects, which forfeit) count as last.
+function ratingOrderGroups() {
+  var normal = [], forf = [];
+  rankedEntries().forEach(function(e) { var inf = elimInfo[e.pi]; (inf && inf.isForfeit ? forf : normal).push(e.pi); });
+  var groups = [];
+  normal.forEach(function(pi) {
+    var inf = elimInfo[pi] || {}, last = groups[groups.length - 1];
+    if (last && !inf.isWinner && !last.winner && inf.move !== undefined && last.move === inf.move) last.slots.push(pi);
+    else groups.push({ slots: [pi], move: inf.move, winner: !!inf.isWinner });
+  });
+  forf.forEach(function(pi) { groups.push({ slots: [pi] }); });
+  return groups.map(function(g) { return g.slots.sort(function(a, b) { return a - b; }); });
+}
+
+// Pairwise Elo. players: [{ uid, ai, rating, games }], order: groups of indexes best first.
+function computeRatingChanges(players, order) {
+  var place = [], N = players.length;
+  order.forEach(function(g, gi) { g.forEach(function(i) { place[i] = gi; }); });
+  return players.map(function(p, i) {
+    if (p.ai) return null;
+    var K = (p.games < 10 ? 48 : 32) / Math.max(1, N - 1), d = 0;
+    for (var j = 0; j < N; j++) {
+      if (j === i) continue;
+      var S = place[i] < place[j] ? 1 : place[i] === place[j] ? 0.5 : 0;
+      var E = 1 / (1 + Math.pow(10, (players[j].rating - p.rating) / 400));
+      d += K * (S - E);
+    }
+    return { before: p.rating, after: Math.round((p.rating + d) * 10) / 10, delta: d, won: place[i] === 0 && order[0].length === 1 };
+  });
+}
+
+function setRatedNote(html) {
+  var card = document.querySelector('.win-card'); if (!card) return;
+  var el = $('rated-note');
+  if (!html) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement('div'); el.id = 'rated-note'; el.className = 'rated-note';
+    var pa = $('play-again-btn'); if (pa && pa.parentNode === card) card.insertBefore(el, pa); else card.appendChild(el);
+  }
+  el.innerHTML = html;
+}
+function stopRatedWatch() {
+  if (ratedWatch) { try { ratedWatch.ref.off('value', ratedWatch.fn); } catch (e) {} clearTimeout(ratedWatch.timer); ratedWatch = null; }
+}
+
+// Called on every client when an online game ends
+function ratedGameFinished() {
+  stopRatedWatch();
+  setRatedNote(null);
+  if (gameMode !== 'online') return;
+  if (!db) { setRatedNote('Not rated: the ratings server isn\'t reachable'); return; }
+  if (!olGameId) return;
+  var seats = {}; (olSlotMapStored || []).forEach(function(x) { if (x.slot < NUM_PLAYERS) seats[x.slot] = x; });
+  var players = [], humans = [];
+  for (var i = 0; i < NUM_PLAYERS; i++) {
+    if (isAIPlayer[i]) players.push({ ai: aiDiffForSlot(i) });
+    else { var e = seats[i] || {}; players.push({ uid: e.userId || null, name: PN(i) }); humans.push({ slot: i, uid: e.userId || null }); }
+  }
+  if (humans.length < 2) { setRatedNote('Not rated: rated games need at least 2 people'); return; }
+  if (humans.some(function(h) { return !h.uid; })) { setRatedNote('Not rated: a player\'s game needs refreshing first'); return; }
+  var cat = ratingCat(NUM_PLAYERS);
+  var result = { cat: cat, order: ratingOrderGroups(), players: players.map(function(p) { return p.ai ? 'AI:' + p.ai : p.uid; }) };
+  var sig = JSON.stringify(result);
+  var ref = db.ref('ratedGames/' + olGameId);
+  var meSeated = mySlot >= 0 && !isSpectator && !isAIPlayer[mySlot];
+  if (meSeated) ref.child('reports/' + myUserId).set({ sig: sig, name: myName || '', ts: firebase.database.ServerValue.TIMESTAMP });
+  // everyone who didn't forfeit has to confirm
+  var expected = humans.filter(function(h) { return !(elimInfo[h.slot] && elimInfo[h.slot].isForfeit); }).map(function(h) { return h.uid; });
+  setRatedNote('⚖️ ' + RATING_CATS[cat] + ' rated game — waiting for everyone to confirm the result…');
+  var fn = function(snap) {
+    var d = snap.val() || {}, reports = d.reports || {};
+    if (d.applied && d.applied.changes) {
+      var mine = d.applied.changes[myUserId];
+      setRatedNote(mine ? '⚖️ ' + RATING_CATS[cat] + ' rating: ' + Math.round(mine.before) + ' → <b>' + Math.round(mine.after) + '</b> <span class="' + (mine.after >= mine.before ? 'r-up' : 'r-down') + '">(' + (mine.after >= mine.before ? '+' : '') + Math.round(mine.after - mine.before) + ')</span>'
+                         : '⚖️ Rated game — ratings updated');
+      loadMyRatings(); stopRatedWatch(); return;
+    }
+    if (d.applied) { setRatedNote('\u2696\ufe0f ' + RATING_CATS[cat] + ' rated game \u2014 everyone confirmed, updating ratings\u2026'); return; }
+    var sigs = {}; Object.keys(reports).forEach(function(k) { sigs[reports[k].sig] = true; });
+    if (Object.keys(sigs).length > 1) { setRatedNote('Not rated: the players\' results didn\'t match'); stopRatedWatch(); return; }
+    var have = expected.filter(function(u) { return reports[u]; }).length;
+    if (have === expected.length && sigs[sig]) applyRatedGame(ref, result);
+    else if (!d.applied) setRatedNote('⚖️ ' + RATING_CATS[cat] + ' rated game — ' + have + ' of ' + expected.length + ' players confirmed…');
+  };
+  ref.on('value', fn);
+  ratedWatch = { ref: ref, fn: fn, timer: setTimeout(function() {
+    ref.once('value', function(snap) { var d = snap.val() || {}; if (!d.applied) setRatedNote('Not rated: not everyone confirmed the result'); stopRatedWatch(); });
+  }, 45000) };
+}
+
+// The first client to claim the game applies the rating changes for everyone
+function applyRatedGame(ref, result) {
+  ref.child('applied').transaction(function(cur) { return cur ? undefined : { by: myUserId, ts: Date.now() }; }, function(err, committed) {
+    if (err || !committed) return;
+    var uids = result.players.filter(function(x) { return x.indexOf('AI:') !== 0; });
+    loadRatingsFor(uids, function() {
+      var players = result.players.map(function(x) {
+        if (x.indexOf('AI:') === 0) return { ai: x.slice(3), rating: AI_RATINGS[x.slice(3)] || RATING_START, games: 999 };
+        var rec = ratingsByUid[x]; return { uid: x, rating: ratingOf(rec, result.cat), games: gamesOf(rec, result.cat) };
+      });
+      var ch = computeRatingChanges(players, result.order), changes = {};
+      players.forEach(function(p, i) {
+        if (p.ai) return;
+        var c = ch[i], rec = ratingsByUid[p.uid] || {}, cur = rec[result.cat] || {};
+        changes[p.uid] = { before: c.before, after: c.after };
+        var upd = {}; upd[result.cat] = { rating: c.after, games: (cur.games || 0) + 1, wins: (cur.wins || 0) + (c.won ? 1 : 0), best: Math.max(cur.best || RATING_START, c.after) };
+        var nm = (olSlotMapStored || []).filter(function(s) { return s.userId === p.uid; })[0];
+        upd.name = (nm && nm.name) || rec.name || 'Player';
+        upd.updated = firebase.database.ServerValue.TIMESTAMP;
+        db.ref('ratings/' + p.uid).update(upd);
+      });
+      ref.child('applied').update({ changes: changes });
+    });
+  });
+}
+
+// ---- Ratings in the Stats screen ----
+var ratingsTab = 'r1';
+function renderRatingsSection() {
+  var el = $('ratings-body'); if (!el) return;
+  if (!db) { el.innerHTML = '<div class="win-stats" style="text-align:center;">Ratings need the online server, which isn\'t reachable right now.</div>'; return; }
+  var mine = function(cat) {
+    var g = gamesOf(myRatings, cat);
+    return '<b>' + RATING_CATS[cat] + ':</b> ' + Math.round(ratingOf(myRatings, cat)) + (g ? ' (' + g + ' game' + (g === 1 ? '' : 's') + (g < 10 ? ', provisional' : '') + ')' : ' (no rated games yet)');
+  };
+  var aiLine = AI_DIFFICULTIES.map(function(d) { return AI_DIFFICULTY_LABELS[d] + ' ' + AI_RATINGS[d]; }).join(' · ');
+  el.innerHTML = '<div class="win-stats" style="text-align:center;">Your ratings — ' + mine('r1') + ' · ' + mine('rm') +
+    '<br><span style="opacity:0.75">Online games with 2+ people are rated. AI ratings: ' + aiLine + '</span></div>' +
+    '<div class="set-row" style="justify-content:center;margin:6px 0;">' +
+    ['r1', 'rm'].map(function(c) { return '<button class="sbtn' + (ratingsTab === c ? ' active' : '') + '" onclick="ratingsTab=\'' + c + '\';renderRatingsSection()">' + RATING_CATS[c] + ' leaderboard</button>'; }).join('') +
+    '</div><div id="ratings-lb" style="font-size:12px;opacity:0.7;text-align:center;">Loading…</div>';
+  var cat = ratingsTab;
+  db.ref('ratings').orderByChild(cat + '/rating').limitToLast(25).once('value', function(snap) {
+    var rows = [];
+    snap.forEach(function(ch) { var v = ch.val() || {}; if (v[cat] && v[cat].games) rows.push({ uid: ch.key, name: v.name || 'Player', r: v[cat] }); });
+    rows.sort(function(a, b) { return b.r.rating - a.r.rating; });
+    var lb = $('ratings-lb'); if (!lb) return;
+    if (!rows.length) { lb.innerHTML = 'No rated ' + RATING_CATS[cat].toLowerCase() + ' games yet.'; return; }
+    lb.style.opacity = '1';
+    lb.innerHTML = '<div class="stats-wrap"><table class="stats-table"><thead><tr><th>#</th><th>Player</th><th>Rating</th><th>Games</th><th>Wins</th><th>Best</th></tr></thead><tbody>' +
+      rows.map(function(x, i) {
+        return '<tr' + (x.uid === myUserId ? ' style="background:#fff3e8"' : '') + '><td>#' + (i + 1) + '</td><td style="text-align:left">' + escHtml(x.name) + (x.uid === myUserId ? ' (you)' : '') + '</td><td>' + Math.round(x.r.rating) + (x.r.games < 10 ? '?' : '') +
+          '</td><td>' + x.r.games + '</td><td>' + (x.r.wins || 0) + '</td><td>' + Math.round(x.r.best || x.r.rating) + '</td></tr>';
+      }).join('') + '</tbody></table></div><div style="font-size:11px;opacity:0.55;margin-top:4px;">? = provisional (fewer than 10 rated games)</div>';
+  });
+}
+
 // ======== DEATH SCREEN ========
 function showDeath(playerIdx) {
   var panel = document.getElementById('death-panel');
@@ -4347,7 +4552,7 @@ function playAgain() {
         var nextSize = olNextSize || SIZE;
         var maxP = maxPlayersForSize(nextSize);
         var nSeats = Math.min(olHumans, maxP, order.length);
-        var slotMap = order.slice(0, nSeats).map(function(m, i) { return { clientId: m.clientId, name: m.data.name || 'Player', slot: i }; });
+        var slotMap = order.slice(0, nSeats).map(function(m, i) { return { clientId: m.clientId, name: m.data.name || 'Player', slot: i, userId: m.data.userId || null }; });
         olWaitList = order.slice(nSeats).map(function(m) { return { clientId: m.clientId, name: m.data.name || 'Player' }; });
         if (slotMap.length + olAIs > maxP) olAIs = Math.max(0, maxP - slotMap.length);
         if (slotMap.length + olAIs < 2) olAIs = Math.min(maxP - slotMap.length, 2 - slotMap.length);
@@ -4393,7 +4598,7 @@ function playAgain() {
         }
         var aiColsNG = newColorMap.slice(slotMap.length);
         var aiDiffsNG = dealAIMix(aiColsNG);
-        channel.publish('newgame', { lastPlaceWins: lastPlaceWins, aiDiffs: aiDiffsNG, slotMap: slotMap, numPlayers: totalPlayers, numAIs: olAIs, size: nextSize, randomizeEnabled: randomizeEnabled, orderSeed: newOrderSeed(), colorMap: newColorMap, waitList: olWaitList, humansAllowed: olHumans });
+        channel.publish('newgame', { lastPlaceWins: lastPlaceWins, aiDiffs: aiDiffsNG, slotMap: slotMap, numPlayers: totalPlayers, numAIs: olAIs, size: nextSize, randomizeEnabled: randomizeEnabled, orderSeed: newOrderSeed(), colorMap: newColorMap, waitList: olWaitList, humansAllowed: olHumans, gameId: newGameId() });
       });
     }
   } else {
@@ -4673,7 +4878,7 @@ function buildOLSizeRow(containerId, current, cb) {
 function buildOLDifficultyRow(containerId) {
   var c = document.getElementById(containerId); if (!c) return; c.innerHTML = '';
   AI_DIFFICULTIES.forEach(function(d) {
-    var b = document.createElement('button'); b.className = 'sbtn' + (d === AI_DIFFICULTY ? ' active' : ''); b.textContent = AI_DIFFICULTY_LABELS[d];
+    var b = document.createElement('button'); b.className = 'sbtn' + (d === AI_DIFFICULTY ? ' active' : ''); b.innerHTML = AI_DIFFICULTY_LABELS[d] + ' <span class="diff-elo">' + AI_RATINGS[d] + '</span>';
     b.onclick = function() { AI_DIFFICULTY = d; if (d === 'smartass') ensureSmartassLoaded(); buildOLDifficultyRow(containerId); };
     c.appendChild(b);
   });
@@ -4695,7 +4900,7 @@ function olCreateRoom() {
   if (olHumans + olAIs < 2) olAIs = Math.max(1, olAIs);
   initAbly(function() {
     channel = ably.channels.get('cr-' + roomCode);
-    channel.presence.enter({ name: myName, host: true });
+    channel.presence.enter({ name: myName, userId: myUserId, host: true });
     channel.presence.subscribe(updateOLLobby);
     channel.subscribe('setup', onOLSetup);
     channel.subscribe('colourpick', onOLColourPick);
@@ -4716,7 +4921,7 @@ function olJoinRoom() {
   if (!roomCode) return;
   initAbly(function() {
     channel = ably.channels.get('cr-' + roomCode);
-    channel.presence.enter({ name: myName, host: false });
+    channel.presence.enter({ name: myName, userId: myUserId, host: false });
     channel.presence.subscribe(updateOLLobby);
     channel.subscribe('setup', onOLSetup);
     channel.subscribe('colourpick', onOLColourPick);
@@ -4856,7 +5061,7 @@ function olStartGame() {
   if (st.seated.length + olAIs > olMaxPlayers()) olAIs = Math.max(0, olMaxPlayers() - st.seated.length);
   var total = st.seated.length + olAIs;
   if (total < 2) return;
-  olSlotMap = st.seated.map(function(p, i) { return { clientId: p.clientId, name: p.name, slot: i }; });
+  olSlotMap = st.seated.map(function(p, i) { return { clientId: p.clientId, name: p.name, slot: i, userId: p.userId || null }; });
   olWaitList = st.waiting.map(function(p) { return { clientId: p.clientId, name: p.name || 'Player' }; });
   channel.publish('setup', { size: olSize, numPlayers: total, numAIs: olAIs, numHumans: st.seated.length, slotMap: olSlotMap, waitList: olWaitList, visibility: olVisibility });
 }
@@ -5031,7 +5236,7 @@ function olConfirmColours() {
 
   var aiColsHost = []; for (var q = NUM_HUMANS; q < NUM_PLAYERS; q++) aiColsHost.push(finalMap[q]);
   var aiDiffsOut = dealAIMix(aiColsHost);
-  channel.publish('start', { aiDiffs: aiDiffsOut, size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, slotMap: olSlotMap, colorMap: finalMap, shuffledOrder: shuffledOrder, randomizeEnabled: !!(rcb && rcb.checked), orderSeed: newOrderSeed(), tournamentEnabled: !!($('ol-tournament-mode') && $('ol-tournament-mode').checked), lastPlaceWins: !!($('ol-lastplace-mode') && $('ol-lastplace-mode').checked), waitList: olWaitList, humansAllowed: olHumans });
+  channel.publish('start', { aiDiffs: aiDiffsOut, size: SIZE, numPlayers: NUM_PLAYERS, numAIs: NUM_AIS, slotMap: olSlotMap, colorMap: finalMap, shuffledOrder: shuffledOrder, randomizeEnabled: !!(rcb && rcb.checked), orderSeed: newOrderSeed(), tournamentEnabled: !!($('ol-tournament-mode') && $('ol-tournament-mode').checked), lastPlaceWins: !!($('ol-lastplace-mode') && $('ol-lastplace-mode').checked), waitList: olWaitList, humansAllowed: olHumans, gameId: newGameId() });
 }
 
 function onOLStart(msg) {
@@ -5042,6 +5247,7 @@ function onOLStart(msg) {
   saveActiveRoomRecord();
   randomizeEnabled = !!d.randomizeEnabled;
   orderSeed = d.orderSeed || 0;
+  olGameId = d.gameId || null;
   if (d.waitList) olWaitList = d.waitList;
   if (d.humansAllowed !== undefined) olHumans = d.humansAllowed;
   tournamentActive = !!d.tournamentEnabled;
@@ -5098,7 +5304,7 @@ function onOLStart(msg) {
   isSpectator = mySlot < 0;
   if (isSpectator) {
     wantsToPlay = true;
-    if (channel) channel.presence.update({ name: myName, host: isHost, spectator: true, wantsToPlay: true });
+    if (channel) channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: true, wantsToPlay: true });
     updateSpectatorUI();
   }
   initBoard(); applyCellSize(); renderGrid(); renderPlayerBar(); renderSideLB(); updateUI();
@@ -5106,6 +5312,7 @@ function onOLStart(msg) {
   olScheduleAI();
   updateSpectatorList();
   renderWaitList();
+  refreshTableRatings();
 }
 
 function onOLNewGame() {
@@ -5182,7 +5389,7 @@ function onSlotConvert(msg) {
   if (olSlotMapStored) {
     var already = false;
     for (var i = 0; i < olSlotMapStored.length; i++) if (olSlotMapStored[i].slot === d.slot) { already = true; olSlotMapStored[i].clientId = d.clientId; olSlotMapStored[i].name = d.name; }
-    if (!already) olSlotMapStored.push({ clientId: d.clientId, name: d.name, slot: d.slot });
+    if (!already) olSlotMapStored.push({ clientId: d.clientId, name: d.name, slot: d.slot, userId: d.userId || null });
   }
   renderPlayerBar();
 }
@@ -5217,7 +5424,7 @@ function olCheckWin() {
   for (var i = 0; i < NUM_PLAYERS; i++) {
     if (prevAlive[i] && !alive[i]) {
       elimOrder.push(i);
-      elimInfo[i] = { round: roundNum, killedBy: turn };
+      elimInfo[i] = { round: roundNum, killedBy: turn, move: moveNum };
       if (turn !== i && turn >= 0 && turn < NUM_PLAYERS) killCounts[turn]++;
       if (mySlot >= 0 && i === mySlot) showDeath(i);
     }
@@ -5287,6 +5494,7 @@ function olShowWin(p) {
   var card2 = document.querySelector('.win-card');
   if (card2) { try { renderTournamentStandings(card2); } catch (e) { console.warn('renderTournamentStandings failed:', e); } }
   renderWaitList();
+  try { ratedGameFinished(); } catch (e) { console.warn('rating failed', e); }
 }
 
 // Host's "Next game settings" on the online win screen: players allowed, AIs,
@@ -5373,6 +5581,7 @@ function buildNextGameSettings() {
 }
 
 function olLeave() {
+  stopRatedWatch();
   olLeaveLobbyChannel();
   clearActiveRoomRecord();
   showRoomChatTab(false);
@@ -5404,6 +5613,14 @@ var _origRenderPlayerBar = renderPlayerBar;
 renderPlayerBar = function() {
   _origRenderPlayerBar();
   updateForfeitBtn();
+  if (gameMode === 'online') {
+    for (var ri = 0; ri < NUM_PLAYERS; ri++) {
+      var rt = ratingTagText(ri), tg = document.getElementById('ptag-' + ri);
+      if (!rt || !tg) continue;
+      var tp = tg.querySelector('.tag-top');
+      if (tp && !tp.querySelector('.rating-badge')) { var rb = document.createElement('span'); rb.className = 'rating-badge'; rb.textContent = rt; rb.title = (isAIPlayer[ri] ? 'AI rating' : RATING_CATS[ratingCat(NUM_PLAYERS)] + ' rating') + (/\?$/.test(rt) ? ' (provisional)' : ''); tp.appendChild(rb); }
+    }
+  }
   try { updateWinTags(); } catch (e) {}
   if (gameMode === 'online' && mySlot >= 0) {
     var tag = document.getElementById('ptag-' + mySlot);
@@ -5954,7 +6171,7 @@ function handleForcedUsernameReset() {
   if (gameMode === 'online' && mySlot >= 0) {
     myName = '';
     playerNames[mySlot] = '';
-    if (channel) channel.presence.update({ name: myName, host: isHost, spectator: isSpectator });
+    if (channel) channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: isSpectator });
     renderPlayerBar();
     renderSideLB();
   }
@@ -5975,7 +6192,7 @@ function applyRemoteUsernameChange(newName) {
   if (gameMode === 'online' && mySlot >= 0) {
     myName = myUsername;
     playerNames[mySlot] = myUsername;
-    if (channel) channel.presence.update({ name: myName, host: isHost, spectator: isSpectator });
+    if (channel) channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: isSpectator });
     renderPlayerBar();
     renderSideLB();
   }
@@ -6084,7 +6301,7 @@ function doSetUsername(name) {
       if (gameMode === 'online' && mySlot >= 0) {
         myName = myUsername;
         playerNames[mySlot] = myUsername;
-        if (channel) channel.presence.update({ name: myName, host: isHost, spectator: isSpectator });
+        if (channel) channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: isSpectator });
         renderPlayerBar();
         renderSideLB();
       }
@@ -6347,7 +6564,7 @@ var wantsToPlay = true; // spectators can toggle this
 
 function toggleWantsToPlay() {
   wantsToPlay = !wantsToPlay;
-  if (channel) channel.presence.update({ name: myName, host: isHost, spectator: isSpectator, wantsToPlay: wantsToPlay });
+  if (channel) channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: isSpectator, wantsToPlay: wantsToPlay });
   updateSpectatorUI();
 }
 
@@ -6398,7 +6615,7 @@ function transferHost(targetClientId, targetName) {
   if (!confirm('Transfer host to ' + (targetName || targetClientId) + '?')) return;
   isHost = false;
   stopRoomListing(false); // the new host lists it under their name
-  channel.presence.update({ name: myName, host: false, spectator: isSpectator });
+  channel.presence.update({ name: myName, userId: myUserId, host: false, spectator: isSpectator });
   channel.publish('hostmigrate', { newHostId: targetClientId, newHostName: targetName || '' });
 }
 
@@ -6407,7 +6624,7 @@ function onHostMigrate(msg) {
   var wasHost = isHost;
   if (d.newHostId === myClientId) {
     isHost = true;
-    channel.presence.update({ name: myName, host: true, spectator: isSpectator });
+    channel.presence.update({ name: myName, userId: myUserId, host: true, spectator: isSpectator });
     // Update online info
     var oi = $('online-info');
     if (oi && gameStarted && !isSpectator && mySlot >= 0) {
@@ -6606,7 +6823,7 @@ function onWelcomeBack(msg) {
   mySlot = -1;
   wantsToPlay = true;
   gameMode = 'online';
-  if (channel) channel.presence.update({ name: myName, host: isHost, spectator: true, wantsToPlay: true });
+  if (channel) channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: true, wantsToPlay: true });
   updateSpectatorUI();
 }
 
@@ -6660,7 +6877,7 @@ function onRequestSync(msg) {
       tournamentActive: tournamentActive, tournamentScores: tournamentScores, tournamentRound: tournamentRound,
       lastPlaceWins: lastPlaceWins,
       randomizeEnabled: randomizeEnabled, orderSeed: orderSeed,
-      waitList: olWaitList, humansAllowed: olHumans, visibility: olVisibility,
+      waitList: olWaitList, humansAllowed: olHumans, visibility: olVisibility, gameId: olGameId,
       isAIPlayer: isAIPlayer.slice(), aiDiffs: aiDiffCache.map,
       slotMap: olSlotMapStored,
       gameStarted: true
@@ -6674,14 +6891,14 @@ function onRequestSync(msg) {
           var joinerName = (msg.data && msg.data.name) || 'Player';
           isAIPlayer[s] = false;
           playerNames[s] = joinerName;
-          olSlotMapStored.push({ clientId: msg.clientId, name: joinerName, slot: s });
+          olSlotMapStored.push({ clientId: msg.clientId, name: joinerName, slot: s, userId: (msg.data && msg.data.userId) || null });
           renderPlayerBar();
           payload.assignedSlot = s;
           payload.assignedClientId = msg.clientId;
           payload.assignedName = joinerName;
           payload.playerNames = playerNames; // updated copy including the new name
           payload.isAIPlayer = isAIPlayer.slice();
-          channel.publish('slotconvert', { slot: s, clientId: msg.clientId, name: joinerName });
+          channel.publish('slotconvert', { slot: s, clientId: msg.clientId, name: joinerName, userId: (msg.data && msg.data.userId) || null });
           break;
         }
       }
@@ -6700,7 +6917,7 @@ olJoinRoom = function() {
   if (!roomCode) return;
   initAbly(function() {
     channel = ably.channels.get('cr-' + roomCode);
-    channel.presence.enter({ name: myName, host: false, spectator: false });
+    channel.presence.enter({ name: myName, userId: myUserId, host: false, spectator: false });
     subscribeRoomEvents();
     showOLPanel('ol-lobby');
     showRoomChatTab(true);
@@ -6711,10 +6928,10 @@ olJoinRoom = function() {
     // Request game state in case game is already running
     setTimeout(function() {
       if (channel && channel.state === 'attached') {
-        channel.publish('requestsync', { name: myUsername });
+        channel.publish('requestsync', { name: myUsername, userId: myUserId });
       } else if (channel) {
         channel.once('attached', function() {
-          channel.publish('requestsync', { name: myUsername });
+          channel.publish('requestsync', { name: myUsername, userId: myUserId });
         });
       }
     }, 1500);
@@ -6730,7 +6947,7 @@ olCreateRoom = function() {
   if (olHumans + olAIs < 2) olAIs = Math.max(1, olAIs);
   initAbly(function() {
     channel = ably.channels.get('cr-' + roomCode);
-    channel.presence.enter({ name: myName, host: true });
+    channel.presence.enter({ name: myName, userId: myUserId, host: true });
     subscribeRoomEvents();
     olEnterLobby();
     showRoomChatTab(true);
@@ -6779,17 +6996,18 @@ function onSyncReceived(msg) {
   if (d.waitList) olWaitList = d.waitList;
   if (d.humansAllowed !== undefined) olHumans = d.humansAllowed;
   if (d.visibility) olVisibility = d.visibility;
+  olGameId = d.gameId || null;
   olAIs = NUM_AIS;
 
   if (gotSlot) {
     mySlot = d.assignedSlot;
     isAIPlayer[mySlot] = false;
     playerNames[mySlot] = myName;
-    olSlotMapStored.push({ clientId: myClientId, name: myName, slot: mySlot });
-    if (channel) channel.presence.update({ name: myName, host: false, spectator: false });
+    olSlotMapStored.push({ clientId: myClientId, name: myName, slot: mySlot, userId: myUserId });
+    if (channel) channel.presence.update({ name: myName, userId: myUserId, host: false, spectator: false });
   } else {
     mySlot = -1;
-    if (channel) channel.presence.update({ name: myName, host: false, spectator: true, wantsToPlay: true });
+    if (channel) channel.presence.update({ name: myName, userId: myUserId, host: false, spectator: true, wantsToPlay: true });
   }
 
   wins = []; for (var i = 0; i < COLORS.length; i++) wins.push(0);
@@ -6809,6 +7027,7 @@ function onSyncReceived(msg) {
   updateBlockedSquares();
   updateTournamentBar();
   renderWaitList();
+  refreshTableRatings();
 }
 
 // When a late joiner connects and game is already running, request sync
@@ -6818,7 +7037,7 @@ updateOLLobby = function() {
   channel.presence.get(function(err, members) {
     if (err) return;
     olLastMembers = members;
-    onlinePlayers = members.map(function(m) { return { clientId: m.clientId, name: m.data.name, host: m.data.host, spectator: m.data.spectator, wantsToPlay: m.data.wantsToPlay }; });
+    onlinePlayers = members.map(function(m) { return { clientId: m.clientId, name: m.data.name, host: m.data.host, spectator: m.data.spectator, wantsToPlay: m.data.wantsToPlay, userId: m.data.userId }; });
     var lobbyWaiting = {};
     if (!gameStarted) olLobbySeating().waiting.forEach(function(p) { lobbyWaiting[p.clientId] = true; });
     var list = document.getElementById('ol-lob-list');
@@ -6897,6 +7116,7 @@ onOLNewGame = function(msg) {
   }
   // No seat this game (room full / chose to watch) -> spectator, on the waiting list if wanted
   isSpectator = !gotSlot;
+  olGameId = d.gameId || null;
   if (d.waitList) olWaitList = d.waitList;
   if (d.humansAllowed !== undefined) olHumans = d.humansAllowed;
   if (d.numAIs !== undefined) olAIs = d.numAIs;
@@ -6956,12 +7176,14 @@ onOLNewGame = function(msg) {
   olScheduleAI();
   // Update presence — seated players clear the spectator flag, the rest stay in line
   if (channel) {
-    if (!isSpectator) channel.presence.update({ name: myName, host: isHost, spectator: false, wantsToPlay: true });
-    else channel.presence.update({ name: myName, host: isHost, spectator: true, wantsToPlay: wantsToPlay });
+    if (!isSpectator) channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: false, wantsToPlay: true });
+    else channel.presence.update({ name: myName, userId: myUserId, host: isHost, spectator: true, wantsToPlay: wantsToPlay });
   }
   if (isSpectator) updateSpectatorUI();
   updateSpectatorList();
   renderWaitList();
+  stopRatedWatch();
+  refreshTableRatings();
 };
 
 // Pre-fill name inputs with username
@@ -6975,6 +7197,7 @@ function prefillNames() {
 // Defer initialization until DOM is ready
 window.addEventListener('DOMContentLoaded', function() {
   try { applyPrefs(); } catch(e) {}
+  try { loadMyRatings(); } catch(e) {}
   try { if (!localStorage.getItem('cr-tutorial-seen')) setDisplay('tut-hint', ''); } catch(e) {}
   try { loadLocalSettings(); } catch(e) {}
   setTimeout(function() { try { openInviteFromUrl(); } catch(e) {} }, 300);
@@ -7262,7 +7485,10 @@ function loadMainPublicRooms() {
 
 <div class="ol-panel" id="stats-panel" style="display:none;z-index:120;" onclick="if(event.target===this)closeStats()">
   <div class="ol-card" style="max-width:620px;">
-    <h2>📊 All-time stats</h2>
+    <h2>📊 Stats</h2>
+    <div class="set-h" style="text-align:center;">⚖️ Ratings</div>
+    <div id="ratings-body"></div>
+    <div class="set-h" style="text-align:center;margin-top:1rem;">All-time stats (this browser)</div>
     <div id="stats-body"></div>
     <div style="margin-top:0.8rem;">
       <button class="mbtn primary" onclick="closeStats()">Done</button>
