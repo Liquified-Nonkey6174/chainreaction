@@ -723,6 +723,7 @@
   .diff-elo { font-size: 0.82em; opacity: 0.6; font-weight: 600; margin-left: 2px; }
   .username-bar .my-rating { font-weight: 800; white-space: nowrap; }
   .username-bar .my-rating .mr-sep { opacity: 0.6; }
+  .lobby-rating { font-size: 0.85em; font-weight: 700; opacity: 0.65; margin-left: 6px; white-space: nowrap; }
   .player-tag .rating-badge { font-size: 9px; font-weight: 700; opacity: 0.6; margin-left: 3px; }
 </style>
 </head>
@@ -2203,8 +2204,23 @@ function defaultColorMap() { colorMap = []; for (var i = 0; i < COLORS.length; i
 var SIZE = 5, NUM_HUMANS = 1, NUM_AIS = 1, NUM_PLAYERS = 2;
 var SIZES = [5, 8, 10, 12, 15, 20, 25, 30];
 var AI_DIFFICULTY = 'random';
-var AI_DIFFICULTIES = ['dumbass', 'random', 'subhuman', 'human', 'smart', 'smartass'];
-var AI_DIFFICULTY_LABELS = { subhuman: 'Subhuman', dumbass: 'Dumbass', random: 'Random', human: 'Human', smart: 'Smart', smartass: 'Smartass' };
+// Weakest to strongest (by measured rating). The in-between levels mix a stronger player
+// with a chance of a random move each turn.
+var AI_DIFFICULTIES = ['dumbass', 'subhuman', 'random', 'novice', 'human', 'smart', 'clever', 'expert', 'master', 'smartass'];
+var AI_DIFFICULTY_LABELS = { dumbass: 'Dumbass', subhuman: 'Subhuman', random: 'Random', novice: 'Novice', human: 'Human', smart: 'Smart',
+                             clever: 'Clever', expert: 'Expert', master: 'Master', smartass: 'Smartass' };
+var AI_PROFILES = {
+  novice: { base: 'human', rnd: 0.5 },
+  clever: { base: 'smartass', rnd: 0.4 },
+  expert: { base: 'smartass', rnd: 0.2 },
+  master: { base: 'smartass', rnd: 0.08 }
+};
+function aiBase(d) { return AI_PROFILES[d] ? AI_PROFILES[d].base : d; }
+// In Last Place Wins (first one knocked out wins) each level plays for that goal at its own
+// skill: the Smartass family searches for it, Human/Smart/Novice use simple "make yourself
+// a target, don't grab squares" rules, Random/Subhuman play randomly, and Dumbass plays as if
+// it were a normal game (grabbing squares), which is exactly wrong.
+function usesSmartass(d) { return aiBase(d) === 'smartass'; }
 
 
 // ---- "Smartass" AI: embedded above (see the "Smartass AI (embedded)" script block).
@@ -2224,7 +2240,7 @@ function smartassInfo(me) {
 }
 function smartassPlacement(legal) {
   var _sd = aiDiffForSlot(turn);
-  if (!(_sd === 'smartass' || (lastPlaceWins && (_sd === 'smart' || _sd === 'human'))) || !smartassReady() || !legal.length) return null;
+  if (!usesSmartass(_sd) || !smartassReady() || !legal.length) return null;
   try { return window.SmartassAI.pickPlacement(board, SIZE, turn, smartassInfo(turn), legal); } catch (e) { console.warn('Smartass placement failed', e); return null; }
 }
 
@@ -2419,7 +2435,23 @@ function pickAIOwnCell(b, size, turn, difficulty) {
       if (b[r][c].owner === turn) own.push([r, c]);
   if (own.length === 0) return null;
 
-  if (difficulty === 'smartass' || (lastPlaceWins && (difficulty === 'smart' || difficulty === 'human'))) {
+  // in-between levels: sometimes just a random move, otherwise their stronger base
+  var prof = AI_PROFILES[difficulty];
+  if (prof) {
+    if (Math.random() < prof.rnd) return own[Math.floor(Math.random() * own.length)];
+    difficulty = prof.base;
+  }
+
+  if (lastPlaceWins) {
+    if (difficulty === 'dumbass') difficulty = 'smart';          // plays to win squares: wrong goal
+    else if (difficulty === 'subhuman') difficulty = 'random';
+    else if (difficulty === 'human' || difficulty === 'smart') {
+      var lp = pickLPWSimple(own, b, size, turn, difficulty === 'smart');
+      if (lp) return lp;
+    }
+  }
+
+  if (difficulty === 'smartass') {
     if (smartassReady()) {
       try {
         var sp = window.SmartassAI.pickMove(b, size, turn, smartassInfo(turn));
@@ -2495,6 +2527,24 @@ function pickAIOwnCell(b, size, turn, difficulty) {
 
   // random (default)
   return own[Math.floor(Math.random() * own.length)];
+}
+
+// Last Place Wins rules of thumb: don't explode (it grabs squares), make 3s next to the
+// opponents' 3s so they take you, and keep squares where enemies can reach them.
+// careful (Smart): also avoid moves that set off a chain.
+function pickLPWSimple(own, b, size, turn, careful) {
+  var best = [], bestS = -Infinity;
+  own.forEach(function(p) {
+    var r = p[0], c = p[1], d = b[r][c].dots, s = 0, nb = aiOrthoNeighbors(r, c, size), enemies = 0, enemyThree = false;
+    nb.forEach(function(q) { var x = b[q[0]][q[1]]; if (x.owner >= 0 && x.owner !== turn) { enemies++; if (x.dots === 3) enemyThree = true; } });
+    if (d === 3) s -= careful ? 20 + aiEstimateChainLength(b, size, r, c) * 3 : 10;   // exploding grabs squares
+    if (d === 2 && enemyThree) s += 8;                                               // becomes a 3 they will take
+    if (d === 1 && enemyThree) s += 3;
+    s += enemies * 2;
+    s += Math.random() * 0.5;
+    if (s > bestS) { bestS = s; best = [p]; } else if (s === bestS) best.push(p);
+  });
+  return best.length ? best[Math.floor(Math.random() * best.length)] : null;
 }
 
 function maxPlayersForSize(n) {
@@ -4337,7 +4387,7 @@ function tutPlay() {
 var RATING_START = 1200;
 // Fixed AI ratings, from ~1,600 AI-vs-AI 1v1 games on 5x5 and 8x8 (Human anchored at 1200,
 // the rating new players start at). Smartass almost never loses, so its number is the least exact.
-var AI_RATINGS = /*AI_RATINGS*/ { dumbass: 490, random: 640, subhuman: 530, human: 1200, smart: 1250, smartass: 2100 } /*AI_RATINGS_END*/;
+var AI_RATINGS = /*AI_RATINGS*/ { dumbass: 490, subhuman: 530, random: 640, novice: 900, human: 1200, smart: 1250, clever: 1500, expert: 1700, master: 1900, smartass: 2100 } /*AI_RATINGS_END*/;
 var RATING_CATS = { r1: '1v1', rm: 'Multiplayer' };
 var olGameId = null;
 var myRatings = null;            // this device's own ratings record
@@ -4378,6 +4428,23 @@ function refreshTableRatings() {
   var uids = (olSlotMapStored || []).map(function(x) { return x.userId; }).filter(Boolean);
   loadRatingsFor(uids, function() { try { renderPlayerBar(); } catch (e) {} });
 }
+// "⚖️ 1224 · 1189?" for the lobby lists (1v1 · multiplayer). Loads ratings it hasn't seen yet
+// and redraws the lobby once they arrive.
+var lobbyRatingAsked = {};
+function lobbyRatingText(uid) {
+  if (!uid || !db) return '';
+  var rec = ratingsByUid[uid];
+  if (!rec) {
+    if (!lobbyRatingAsked[uid]) { lobbyRatingAsked[uid] = true; loadRatingsFor([uid], function() { try { if (channel) updateOLLobby(); } catch (e) {} }); }
+    return '';
+  }
+  return fmtRatings(rec);
+}
+function fmtRatings(rec) {
+  var f = function(cat) { return Math.round(ratingOf(rec, cat)) + (isProvisional(rec, cat) ? '?' : ''); };
+  return '\u2696\ufe0f ' + f('r1') + ' \u00b7 ' + f('rm');
+}
+
 function ratingTagText(slot) {
   if (gameMode !== 'online' || !db || isAIPlayer[slot]) return isAIPlayer[slot] && gameMode === 'online' ? String(AI_RATINGS[aiDiffForSlot(slot)] || '') : '';
   var e = (olSlotMapStored || []).filter(function(x) { return x.slot === slot; })[0];
@@ -4808,14 +4875,15 @@ var listedRoomCode = null;
 
 function olEnterLobby(playerCount, inProgress) {
   if (olVisibility !== 'public' || !roomCode) return;
-  var info = { roomCode: roomCode, hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: playerCount || 1, inProgress: !!inProgress };
+  var info = { roomCode: roomCode, hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: playerCount || 1, inProgress: !!inProgress,
+               hostRatings: myRatings ? fmtRatings(myRatings) : '' };
   getLobbyChannel(function(lc) {
     lobbyChannel = lc;
     lobbyChannel.presence.enter(info);
   });
   if (db) {
     var ref = db.ref('rooms/' + roomCode);
-    ref.set({ hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: info.playerCount, inProgress: info.inProgress,
+    ref.set({ hostName: myName, hostRatings: info.hostRatings, size: olSize, humans: olHumans, ais: olAIs, playerCount: info.playerCount, inProgress: info.inProgress,
               ts: firebase.database.ServerValue.TIMESTAMP, lastSeen: firebase.database.ServerValue.TIMESTAMP });
     try { ref.onDisconnect().remove(); } catch (e) {}
     listedRoomCode = roomCode;
@@ -4855,7 +4923,7 @@ function deleteStaleRoom(code) {
 
 function olUpdateLobbyPresence(count, inProgress) {
   if (!lobbyChannel || olVisibility !== 'public') return;
-  lobbyChannel.presence.update({ roomCode: roomCode, hostName: myName, size: olSize, humans: olHumans, ais: olAIs, playerCount: count, inProgress: !!inProgress });
+  lobbyChannel.presence.update({ roomCode: roomCode, hostName: myName, hostRatings: myRatings ? fmtRatings(myRatings) : '', size: olSize, humans: olHumans, ais: olAIs, playerCount: count, inProgress: !!inProgress });
   if (db) db.ref('rooms/' + roomCode).update({ playerCount: count, inProgress: !!inProgress });
 }
 
@@ -4887,7 +4955,7 @@ function olLoadPublicRooms() {
         if (!d || !d.roomCode) continue;
         var row = document.createElement('div');
         row.className = 'pub-room';
-        row.innerHTML = '<div class="pub-room-info"><div class="pub-room-host">' + escHtml(d.hostName || 'Host') + '\'s room</div>' +
+        row.innerHTML = '<div class="pub-room-info"><div class="pub-room-host">' + escHtml(d.hostName || 'Host') + '\'s room' + (d.hostRatings ? ' <span class="lobby-rating">' + escHtml(d.hostRatings) + '</span>' : '') + '</div>' +
           '<div class="pub-room-details">' + d.size + '×' + d.size + ' · ' + d.humans + ' human' + (d.humans !== 1 ? 's' : '') +
           (d.ais > 0 ? ' + ' + d.ais + ' AI' : '') + ' · ' + (d.playerCount || 1) + ' joined</div></div>' +
           '<div class="pub-room-code">' + escHtml(d.roomCode) + '</div>';
@@ -7119,6 +7187,8 @@ updateOLLobby = function() {
         if (lobbyWaiting[onlinePlayers[i].clientId]) txt += ' ⏳ waiting (room full)';
         if (onlinePlayers[i].clientId === myClientId) txt += ' — you';
         div.appendChild(document.createTextNode(txt));
+        var lrt = lobbyRatingText(onlinePlayers[i].userId);
+        if (lrt) { var lrs = document.createElement('span'); lrs.className = 'lobby-rating'; lrs.textContent = lrt; lrs.title = 'Ratings: 1v1 \u00b7 multiplayer (? = provisional)'; div.appendChild(lrs); }
         // Host can transfer host role
         if (isHost && onlinePlayers[i].clientId !== myClientId) {
           var tb = document.createElement('button');
@@ -7362,7 +7432,7 @@ function loadMainPublicRooms() {
       var d = rooms[i];
       var row = document.createElement('div');
       row.className = 'main-pub-room';
-      row.innerHTML = '<div class="mpr-info"><div class="mpr-host">' + escHtml(d.hostName || 'Host') + '\'s room' +
+      row.innerHTML = '<div class="mpr-info"><div class="mpr-host">' + escHtml(d.hostName || 'Host') + '\'s room' + (d.hostRatings ? ' <span class="lobby-rating">' + escHtml(d.hostRatings) + '</span>' : '') +
         (d.inProgress ? ' <span style="font-size:10px;background:rgba(255,255,255,0.3);padding:1px 6px;border-radius:8px;font-weight:500;">In Progress</span>' : '') +
         '</div>' +
         '<div class="mpr-details">' + d.size + '×' + d.size + ' · ' + d.humans + 'H' +
