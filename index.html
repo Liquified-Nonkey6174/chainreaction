@@ -725,6 +725,31 @@
   .username-bar .my-rating .mr-sep { opacity: 0.6; }
   .lobby-rating { font-size: 0.85em; font-weight: 700; opacity: 0.65; margin-left: 6px; white-space: nowrap; }
   .player-tag .rating-badge { font-size: 9px; font-weight: 700; opacity: 0.6; margin-left: 3px; }
+
+  /* game review */
+  .rv-ico { display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px;
+            color: #fff; font-size: 10px; font-weight: 900; line-height: 1; box-shadow: 0 1px 2px rgba(0,0,0,0.2); vertical-align: middle; }
+  .rv-ico.sm { min-width: 14px; height: 14px; font-size: 8px; margin-left: 2px; }
+  .rv-sum td.rv-click { cursor: pointer; font-weight: 700; text-decoration: underline; text-underline-offset: 2px; }
+  .rv-progress { height: 6px; border-radius: 4px; background: #f1e8e2; overflow: hidden; margin: 2px 0 4px; }
+  .rv-progress div { height: 100%; background: var(--bg); transition: width 0.3s; }
+  .rv-move { margin: 10px 0 6px; text-align: left; background: #faf6f3; border-radius: 12px; padding: 8px 10px; }
+  .rv-move-head { font-size: 12px; font-weight: 800; margin-bottom: 3px; }
+  .rv-desc { font-size: 13px; line-height: 1.5; }
+  .rv-board-wrap { display: flex; justify-content: center; overflow-x: auto; }
+  .rv-board { display: grid; gap: 3px; padding: 6px; background: rgba(80,25,10,0.14); border-radius: 12px; }
+  .rv-cell { position: relative; cursor: default; display: flex; align-items: center; justify-content: center; }
+  .rv-cell:active { transform: none; }
+  .rv-dots { font-weight: 800; line-height: 1; text-shadow: 0 1px 1px rgba(0,0,0,0.25); }
+  .rv-played { outline: 3px solid #fff; outline-offset: -3px; }
+  .rv-best { outline: 3px dashed #2f9e44; outline-offset: -3px; }
+  .rv-badge { position: absolute; top: -6px; right: -6px; z-index: 2; }
+  .rv-nav { display: flex; gap: 6px; align-items: center; justify-content: center; margin: 8px 0; }
+  .rv-nav .mbtn { margin: 0; padding: 5px 11px; }
+  .rv-nav input[type=range] { width: auto; flex: 1; max-width: 260px; margin: 0; padding: 0; }
+  .rv-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 110px; overflow-y: auto; justify-content: center; padding: 2px; }
+  .rv-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 10px; background: #f4eee9; cursor: pointer; }
+  .rv-chip.on { background: var(--text-dark); color: #fff; }
 </style>
 </head>
 <body>
@@ -1393,6 +1418,7 @@ var lastMoveCell = null;
 var moveExplosions = 0;
 var bestChain = { n: 0, p: -1 };
 function markLastMove(r, c) {
+  try { recordMoveForReview(r, c); } catch (e) {}
   var prev = lastMoveCell; lastMoveCell = { r: r, c: c };
   if (prev && board[prev.r] && board[prev.r][prev.c]) updateCell(prev.r, prev.c);
   moveExplosions = 0;
@@ -2628,6 +2654,7 @@ function initBoard() {
   roundNum = 0; moveNum = 0;
   lastMoveCell = null; bestChain = { n: 0, p: -1 }; moveExplosions = 0;
   resetGameStats();
+  gameMoves = [];
   winJobId++; winChance = null; if (typeof renderWinBar === 'function') setTimeout(function() { requestWinChance(); }, 0);
   for (var i = 0; i < NUM_PLAYERS; i++) { placed.push(false); alive.push(true); killCounts.push(0); }
   animating = false;
@@ -3840,6 +3867,7 @@ function showWin(p) {
   sub.innerHTML = lb + gameStatsHtml();
   playSound('win');
   recordLifetime(p);
+  try { startReview(); } catch (e) { console.warn('review failed', e); }
   winJobId++; winChance = null; setDisplay('winbar', 'none');
   var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
   var oldWL = $('win-waitlist'); if (oldWL) oldWL.remove();
@@ -4637,6 +4665,243 @@ function renderRatingsSection() {
       }).join('') + '</tbody></table></div><div style="font-size:11px;opacity:0.55;margin-top:4px;">? = provisional (fewer than 10 rated games)</div>';
   });
 }
+
+// ======== GAME REVIEW ========
+// Like a chess game review: every move of the game is recorded with the position before it.
+// When the game ends, a background worker estimates the mover's win chance after the move
+// they played and after each other option (simulated play-outs, the same as the win bar),
+// and each move is labelled by how much win chance it gave up compared with the best option.
+var gameMoves = [];          // { own, dots, mover, r, c, queue, elimOrder, forfeit, placement }
+var review = null;           // the review of the last finished game
+
+function recordMoveForReview(r, c) {
+  if (playgroundMode || !board || turn < 0) return;
+  var own = [], dots = [];
+  for (var rr = 0; rr < SIZE; rr++) for (var cc = 0; cc < SIZE; cc++) { own.push(board[rr][cc].owner); dots.push(board[rr][cc].dots); }
+  var ff = []; for (var f = 0; f < NUM_PLAYERS; f++) ff.push(!!(elimInfo[f] && elimInfo[f].isForfeit));
+  gameMoves.push({ own: own, dots: dots, mover: turn, r: r, c: c, queue: [turn].concat(turnQueue).filter(function(p) { return alive[p]; }),
+                   elimOrder: elimOrder.slice(), forfeit: ff, placement: !placed[turn], round: roundNum });
+}
+
+// ---- runs inside the worker (turned into source with toString) ----
+function reviewWorkerAddon() {
+  onmessage = function (e) { latest = e.data.id; if (e.data.type === 'review') runReview(e.data); else run(e.data); };
+  function runReview(job) {
+    var w = job.lpw ? BASE_W.map(function (x) { return -x; }) : BASE_W;
+    var i = 0, t0 = Date.now();
+    (function next() {
+      if (job.id !== latest) return;
+      if (i >= job.positions.length || Date.now() - t0 > job.totalMs) { postMessage({ id: job.id, type: 'review', done: true, upto: i }); return; }
+      var pos = job.positions[i], res = null;
+      if (!pos.placement) { try { res = analysePos(job, pos, w); } catch (err) { res = null; } }
+      postMessage({ id: job.id, type: 'review', i: i, res: res });
+      i++; setTimeout(next, 0);
+    })();
+  }
+  function analysePos(job, pos, w) {
+    var size = job.size, np = job.np, me = pos.mover;
+    var st = { own: Int16Array.from(pos.own), dots: Int8Array.from(pos.dots) };
+    var played = pos.r * size + pos.c, own = [], hot = [];
+    for (var i = 0; i < st.own.length; i++) if (st.own[i] === me) { own.push(i); if (st.dots[i] === 3) hot.push(i); }
+    // candidates: the move played, every 3 (explosions decide games), then other squares
+    var cands = [played];
+    hot.forEach(function (h) { if (h !== played && cands.length < 18) cands.push(h); });
+    var rest = own.filter(function (x) { return cands.indexOf(x) < 0; });
+    for (var s = rest.length - 1; s > 0; s--) { var j = Math.floor(Math.random() * (s + 1)); var t = rest[s]; rest[s] = rest[j]; rest[j] = t; }
+    while (cands.length < 24 && rest.length) cands.push(rest.shift());
+    var before = counts(st, np), out = [];
+    cands.forEach(function (ci) {
+      var s2 = I.applyClick(st, size, np, ci), c2 = counts(s2, np);
+      var elim = pos.elimOrder.slice();
+      for (var k = 0; k < np; k++) if (before[k] && !c2[k]) elim.push(k);
+      var others = 0; for (var k2 = 0; k2 < np; k2++) if (k2 !== me && c2[k2]) others++;
+      var sum = []; for (var z = 0; z < np; z++) sum.push(0);
+      var n = 0;
+      var firstOut = -1; for (var e = 0; e < elim.length; e++) if (!pos.forfeit[elim[e]]) { firstOut = elim[e]; break; }
+      if (!job.lpw && !others) { sum[me] = 1; n = 1; }                 // this move wins on the spot
+      else if (job.lpw && firstOut >= 0) { sum[firstOut] = 1; n = 1; }  // Last Place Wins already decided
+      else {
+        var j2 = { size: size, np: np, own: s2.own, dots: s2.dots, queue: pos.queue.slice(1), randomize: job.randomize, lpw: job.lpw,
+                   lpwSettled: false, elimOrder: elim, forfeit: pos.forfeit, tour: null };
+        for (var r = 0; r < job.rPer; r++) { var res = rollout(j2, w); for (var k3 = 0; k3 < np; k3++) sum[k3] += res.g[k3]; n++; }
+      }
+      out.push({ i: ci, v: sum[me] / n, n: n, vec: sum.map(function (x) { return x / n; }), quiet: st.dots[ci] < 3 });
+    });
+    return { cands: out, played: played, mover: me };
+  }
+}
+
+var REVIEW_CLASSES = {
+  brilliant:  { label: 'Brilliant',   icon: '!!', color: '#1baca6', text: 'the only good move, and not an obvious one' },
+  great:      { label: 'Great move',  icon: '!',  color: '#5c8bb0', text: 'the best move when the others were clearly worse' },
+  best:       { label: 'Best move',   icon: '★', color: '#81b64c', text: 'the best move' },
+  excellent:  { label: 'Excellent',   icon: '👍', color: '#7fb05a', text: 'almost as good as the best move' },
+  good:       { label: 'Good',        icon: '✓', color: '#95b776', text: 'a decent move' },
+  inaccuracy: { label: 'Inaccuracy',  icon: '?!', color: '#e6b422', text: 'there was something better' },
+  mistake:    { label: 'Mistake',     icon: '?',  color: '#f08c3a', text: 'this gave a fair bit away' },
+  blunder:    { label: 'Blunder',     icon: '??', color: '#e9473a', text: 'this threw a lot away' },
+  miss:       { label: 'Missed win',  icon: '✗', color: '#d6453d', text: 'a winning explosion was there' },
+  forced:     { label: 'Forced',      icon: '→', color: '#9a9a9a', text: 'the only move' },
+  opening:    { label: 'Opening',     icon: '📖', color: '#a88865', text: 'first square' }
+};
+var REVIEW_ORDER = ['brilliant', 'great', 'best', 'excellent', 'good', 'inaccuracy', 'mistake', 'blunder', 'miss'];
+
+function classifyMove(res) {
+  if (!res) return { cls: 'opening' };
+  var c = res.cands.slice().sort(function(a, b) { return b.v - a.v; });
+  var played = res.cands[0], best = c[0];
+  if (res.cands.length === 1) return { cls: 'forced', played: played, best: best, loss: 0 };
+  // The estimates are noisy (and the best of several noisy numbers is usually a lucky one), so
+  // only the part of the difference that's bigger than the noise counts as given away.
+  var se = function(x) { return x.n > 1 ? Math.sqrt(Math.max(x.v * (1 - x.v), 0.02) / x.n) : 0; };
+  var noise = 1.6 * Math.sqrt(se(best) * se(best) + se(played) * se(played)) * 100;
+  var loss = Math.max(0, (best.v - played.v) * 100 - noise), gap = Math.max(0, (best.v - c[1].v) * 100 - noise), cls;
+  if (best.v >= 0.999 && played.v < 0.95) cls = 'miss';
+  else if (loss <= 3) cls = (gap >= 25 && played.v >= 0.5 && played.quiet) ? 'brilliant' : gap >= 12 ? 'great' : 'best';
+  else if (loss <= 6) cls = 'excellent';
+  else if (loss <= 10) cls = 'good';
+  else if (loss <= 18) cls = 'inaccuracy';
+  else if (loss <= 30) cls = 'mistake';
+  else cls = 'blunder';
+  var acc = Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * loss) - 3.1669));
+  return { cls: cls, played: played, best: best, loss: loss, acc: acc };
+}
+
+var reviewWorker = null;
+function startReview() {
+  if (!gameMoves.length || playgroundMode) { review = null; return; }
+  var names = [], cols = [];
+  for (var i = 0; i < NUM_PLAYERS; i++) { names.push(PN(i)); cols.push(PC(i)); }
+  var fin = []; for (var r = 0; r < SIZE; r++) for (var c = 0; c < SIZE; c++) fin.push({ owner: board[r][c].owner, dots: board[r][c].dots });
+  review = { id: Date.now(), size: SIZE, np: NUM_PLAYERS, lpw: !!lastPlaceWins, names: names, cols: cols, moves: gameMoves.slice(),
+             results: [], classes: [], done: false, upto: 0, final: fin, at: 0 };
+  try {
+    if (!reviewWorker) {
+      var eng = document.getElementById('smartass-engine');
+      var src = eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + reviewWorkerAddon.toString() + ')();';
+      reviewWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      reviewWorker.onmessage = onReviewMessage;
+    }
+    var sz = SIZE, rPer = sz <= 5 ? 120 : sz <= 8 ? 60 : sz <= 12 ? 30 : 14;
+    reviewWorker.postMessage({ id: review.id, type: 'review', size: SIZE, np: NUM_PLAYERS, lpw: !!lastPlaceWins, randomize: !!randomizeEnabled,
+                               positions: review.moves, rPer: rPer, totalMs: 150000 });
+  } catch (e) { console.warn('review failed to start', e); review.done = true; }
+  updateReviewButton();
+}
+function onReviewMessage(e) {
+  var d = e.data; if (!review || d.id !== review.id) return;
+  if (d.done) { review.done = true; review.upto = d.upto; }
+  else { review.results[d.i] = d.res; review.classes[d.i] = classifyMove(d.res); review.upto = d.i + 1; }
+  updateReviewButton();
+  if ($('review-panel') && $('review-panel').style.display !== 'none') renderReview(true);
+}
+function updateReviewButton() {
+  var card = document.querySelector('.win-card'); if (!card) return;
+  var b = $('review-btn');
+  if (!review) { if (b) b.remove(); return; }
+  if (!b) {
+    b = document.createElement('button'); b.id = 'review-btn'; b.className = 'btn';
+    b.style.cssText = 'background:#eee;color:var(--text-dark);';
+    b.onclick = openReview;
+    var pa = $('play-again-btn'); if (pa && pa.parentNode === card) pa.parentNode.insertBefore(b, pa.nextSibling); else card.appendChild(b);
+  }
+  var pct = review.moves.length ? Math.round(100 * review.upto / review.moves.length) : 100;
+  b.textContent = review.done || pct >= 100 ? '🔍 Game review' : '🔍 Game review (' + pct + '%)';
+}
+
+function reviewSummary() {
+  var per = [];
+  for (var p = 0; p < review.np; p++) per.push({ acc: [], counts: {} });
+  review.classes.forEach(function(k, i) {
+    if (!k) return;
+    var m = review.moves[i], s = per[m.mover];
+    s.counts[k.cls] = (s.counts[k.cls] || 0) + 1;
+    if (k.acc !== undefined) s.acc.push(k.acc);
+  });
+  return per;
+}
+function openReview() { setDisplay('review-panel', ''); if (review) review.at = Math.min(review.at || 0, review.moves.length - 1); renderReview(); }
+function closeReview() { setDisplay('review-panel', 'none'); }
+function reviewGo(i) { if (!review) return; review.at = Math.max(0, Math.min(review.moves.length - 1, i)); renderReview(); }
+function reviewJump(cls) {
+  if (!review) return;
+  for (var k = 1; k <= review.moves.length; k++) { var i = (review.at + k) % review.moves.length; if (review.classes[i] && review.classes[i].cls === cls) { reviewGo(i); return; } }
+}
+
+function renderReview(soft) {
+  var body = $('review-body'); if (!body || !review) return;
+  var n = review.moves.length, at = review.at, m = review.moves[at], k = review.classes[at];
+  var pct = n ? Math.round(100 * review.upto / n) : 100;
+  var per = reviewSummary();
+  // summary per player
+  var h = (review.done || pct >= 100) ? '' : '<div class="rv-progress"><div style="width:' + pct + '%"></div></div><div class="win-stats" style="text-align:center;">Analysing moves… ' + pct + '%</div>';
+  h += '<div class="stats-wrap"><table class="stats-table rv-sum"><thead><tr><th>Player</th><th title="Average move accuracy">Accuracy</th>' +
+       REVIEW_ORDER.map(function(c) { var d = REVIEW_CLASSES[c]; return '<th title="' + d.label + '"><span class="rv-ico" style="background:' + d.color + '">' + d.icon + '</span></th>'; }).join('') + '</tr></thead><tbody>';
+  for (var p = 0; p < review.np; p++) {
+    var s = per[p], acc = s.acc.length ? (s.acc.reduce(function(a, b) { return a + b; }, 0) / s.acc.length).toFixed(1) + '%' : '—';
+    h += '<tr><td style="text-align:left"><span class="lb-pip" style="display:inline-block;background:' + review.cols[p].dot + '"></span> ' + escHtml(review.names[p]) + '</td><td><b>' + acc + '</b></td>' +
+         REVIEW_ORDER.map(function(c) { var v = s.counts[c] || 0; return '<td' + (v ? ' class="rv-click" onclick="reviewJump(\'' + c + '\')" title="Next ' + REVIEW_CLASSES[c].label + '"' : '') + '>' + (v || '<span style="opacity:0.3">0</span>') + '</td>'; }).join('') + '</tr>';
+  }
+  h += '</tbody></table></div>';
+  // the move being looked at
+  var d = k ? REVIEW_CLASSES[k.cls] : null;
+  var moverName = escHtml(review.names[m.mover]), sq = function(i) { return 'row ' + (Math.floor(i / review.size) + 1) + ', column ' + (i % review.size + 1); };
+  var desc;
+  if (!k) desc = '<span style="opacity:0.6">Not analysed yet…</span>';
+  else if (k.cls === 'opening') desc = moverName + ' placed their first square.';
+  else {
+    desc = '<b style="color:' + d.color + '">' + d.label + '</b> — ' + d.text + '. ' +
+      moverName + '\'s win chance after this move: <b>' + Math.round(k.played.v * 100) + '%</b>';
+    if (k.cls !== 'forced' && k.best.i !== k.played.i && k.loss > 3) desc += ' (best was ' + sq(k.best.i) + ': ' + Math.round(k.best.v * 100) + '%)';
+    desc += '.';
+  }
+  h += '<div class="rv-move"><div class="rv-move-head"><span class="lb-pip" style="display:inline-block;background:' + review.cols[m.mover].dot + '"></span> Move ' + (at + 1) + ' of ' + n +
+       ' · ' + moverName + (d ? ' <span class="rv-ico" style="background:' + d.color + '">' + d.icon + '</span>' : '') + '</div><div class="rv-desc">' + desc + '</div></div>';
+  h += '<div class="rv-board-wrap"><div id="rv-board" class="rv-board"></div></div>';
+  h += '<div class="rv-nav"><button class="mbtn secondary" onclick="reviewGo(0)" title="First">⏮</button><button class="mbtn secondary" onclick="reviewGo(review.at-1)" title="Previous (←)">◀</button>' +
+       '<input type="range" min="0" max="' + (n - 1) + '" value="' + at + '" oninput="reviewGo(+this.value)">' +
+       '<button class="mbtn secondary" onclick="reviewGo(review.at+1)" title="Next (→)">▶</button><button class="mbtn secondary" onclick="reviewGo(review.moves.length-1)" title="Last">⏭</button></div>';
+  // move list
+  h += '<div class="rv-list">' + review.moves.map(function(mv, i) {
+    var kk = review.classes[i], dd = kk ? REVIEW_CLASSES[kk.cls] : null;
+    return '<span class="rv-chip' + (i === at ? ' on' : '') + '" onclick="reviewGo(' + i + ')"><span class="lb-pip" style="display:inline-block;background:' + review.cols[mv.mover].dot + '"></span>' + (i + 1) +
+           (dd ? '<span class="rv-ico sm" style="background:' + dd.color + '">' + dd.icon + '</span>' : '') + '</span>';
+  }).join('') + '</div>';
+  var keepScroll = soft && body.querySelector('.rv-list') ? body.querySelector('.rv-list').scrollTop : null;
+  body.innerHTML = h;
+  if (keepScroll !== null) body.querySelector('.rv-list').scrollTop = keepScroll;
+  else { var on = body.querySelector('.rv-chip.on'); if (on) on.scrollIntoView({ block: 'nearest' }); }
+  renderReviewBoard();
+}
+
+// the position right after the move (with the moved square and the best square marked)
+function renderReviewBoard() {
+  var el = $('rv-board'); if (!el) return;
+  var size = review.size, at = review.at, m = review.moves[at], k = review.classes[at];
+  var after = at + 1 < review.moves.length ? review.moves[at + 1] : null;
+  var cells = [];
+  for (var i = 0; i < size * size; i++) cells.push(after ? { owner: after.own[i], dots: after.dots[i] } : review.final[i]);
+  var cs = Math.max(18, Math.min(52, Math.floor(300 / size))), ds = Math.max(4, Math.round(cs * 0.28));
+  el.style.gridTemplateColumns = 'repeat(' + size + ', ' + cs + 'px)';
+  el.style.setProperty('--rv-dot', ds + 'px');
+  var played = m.r * size + m.c, best = (k && k.best && k.loss > 3 && k.best.i !== played) ? k.best.i : -1;
+  var d = k ? REVIEW_CLASSES[k.cls] : null;
+  el.innerHTML = cells.map(function(x, i) {
+    var st = 'width:' + cs + 'px;height:' + cs + 'px;';
+    if (x.owner >= 0 && x.dots > 0) st += 'background-color:' + review.cols[x.owner].dot + ';box-shadow:0 2px 0 ' + review.cols[x.owner].shadow + ';color:' + review.cols[x.owner].dotCol + ';';
+    var inner = x.dots > 0 ? '<span class="rv-dots" style="font-size:' + Math.round(cs * 0.42) + 'px">' + x.dots + '</span>' : '';
+    var cls = 'cell rv-cell' + (i === played ? ' rv-played' : '') + (i === best ? ' rv-best' : '');
+    if (i === played && d) inner += '<span class="rv-ico rv-badge" style="background:' + d.color + '">' + d.icon + '</span>';
+    return '<div class="' + cls + '" style="' + st + '">' + inner + '</div>';
+  }).join('');
+}
+
+document.addEventListener('keydown', function(e) {
+  var p = $('review-panel'); if (!p || p.style.display === 'none' || !review) return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); reviewGo(review.at - 1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); reviewGo(review.at + 1); }
+  else if (e.key === 'Escape') { e.stopImmediatePropagation(); closeReview(); }
+}, true);
 
 // ======== DEATH SCREEN ========
 function showDeath(playerIdx) {
@@ -5600,6 +5865,7 @@ function olShowWin(p) {
   sub.innerHTML = lb + gameStatsHtml();
   playSound('win');
   recordLifetime(p);
+  try { startReview(); } catch (e) { console.warn('review failed', e); }
   winJobId++; winChance = null; setDisplay('winbar', 'none');
   // Remove old host settings
   var oldS = document.querySelector('.win-host-settings'); if (oldS) oldS.remove();
@@ -7607,6 +7873,15 @@ function loadMainPublicRooms() {
     <div style="margin-top:0.6rem;">
       <button class="mbtn primary" id="ol-cp-start" onclick="olConfirmColours()" style="display:none;">Waiting…</button>
     </div>
+  </div>
+</div>
+
+<div class="ol-panel" id="review-panel" style="display:none;z-index:140;" onclick="if(event.target===this)closeReview()">
+  <div class="ol-card" style="max-width:min(760px, 96vw);width:auto;">
+    <h2>🔍 Game review</h2>
+    <div id="review-body"></div>
+    <div style="margin-top:0.6rem;font-size:11px;opacity:0.55;">Win chances are estimates from simulated games, so labels can be a little off. ← → to step through moves.</div>
+    <div style="margin-top:0.6rem;"><button class="mbtn primary" onclick="closeReview()">Done</button></div>
   </div>
 </div>
 
