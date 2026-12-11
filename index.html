@@ -4459,6 +4459,8 @@ function ratedGameFinished() {
   setRatedNote(null);
   if (gameMode !== 'online' && gameMode !== 'local') return;
   if (!olGameId || playgroundMode) return;
+  // Last Place Wins (first one knocked out wins) isn't rated
+  if (lastPlaceWins) { setRatedNote('Not rated: Last Place Wins games don\'t count for ratings'); return; }
   var localGame = gameMode === 'local';
   var humanSlots = []; for (var hs = 0; hs < NUM_PLAYERS; hs++) if (!isAIPlayer[hs]) humanSlots.push(hs);
   if (localGame && (humanSlots.length !== 1 || NUM_PLAYERS < 2)) return; // several people on one device: not rated
@@ -4548,7 +4550,7 @@ function renderRatingsSection() {
   };
   var aiLine = AI_DIFFICULTIES.map(function(d) { return AI_DIFFICULTY_LABELS[d] + ' ' + AI_RATINGS[d]; }).join(' · ');
   el.innerHTML = '<div class="win-stats" style="text-align:center;">Your ratings — ' + mine('r1') + ' · ' + mine('rm') +
-    '<br><span style="opacity:0.75">Rated: online games, and local games with just you against AIs. AI ratings: ' + aiLine + '</span></div>' +
+    '<br><span style="opacity:0.75">Rated: online games, and local games with just you against AIs (not Last Place Wins). AI ratings: ' + aiLine + '</span></div>' +
     '<div class="set-row" style="justify-content:center;margin:6px 0;">' +
     ['r1', 'rm'].map(function(c) { return '<button class="sbtn' + (ratingsTab === c ? ' active' : '') + '" onclick="ratingsTab=\'' + c + '\';renderRatingsSection()">' + RATING_CATS[c] + ' leaderboard</button>'; }).join('') +
     '</div><div id="ratings-lb" style="font-size:12px;opacity:0.7;text-align:center;">Loading…</div>';
