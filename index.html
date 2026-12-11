@@ -750,6 +750,11 @@
   .rv-nav { display: flex; gap: 6px; align-items: center; justify-content: center; margin: 8px 0; }
   .rv-nav .mbtn { margin: 0; padding: 5px 11px; }
   .rv-nav input[type=range] { width: auto; flex: 1; max-width: 260px; margin: 0; padding: 0; }
+  .rv-graph { margin: 8px 0 4px; position: relative; }
+  .rv-ax { position: absolute; left: 4px; font-size: 9px; font-weight: 700; opacity: 0.45; pointer-events: none; }
+  .rv-ax-top { top: 2px; } .rv-ax-mid { top: 49px; } .rv-ax-bot { top: 96px; }
+  .rv-graph svg { width: 100%; height: 110px; display: block; border-radius: 10px; cursor: pointer; }
+  .rv-graph-legend { display: flex; justify-content: space-between; font-size: 10px; opacity: 0.55; margin-top: 2px; }
   .rv-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 110px; overflow-y: auto; justify-content: center; padding: 2px; }
   .rv-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 10px; background: #f4eee9; cursor: pointer; }
   .rv-chip.on { background: var(--text-dark); color: #fff; }
@@ -4783,18 +4788,18 @@ function reviewWorkerAddon() {
       var sum = []; for (var z = 0; z < np; z++) sum.push(0);
       var n = 0, exact = false;
       var firstOut = -1; for (var e = 0; e < elim.length; e++) if (!pos.forfeit[elim[e]]) { firstOut = elim[e]; break; }
-      if (!job.lpw && !others) { sum[me] = 1; n = 1e6; }               // this move wins on the spot
-      else if (job.lpw && firstOut >= 0) { sum[firstOut] = 1; n = 1e6; }  // Last Place Wins already decided
+      if (!job.lpw && !others) { sum[me] = 1; n = 1; exact = true; }   // this move wins on the spot
+      else if (job.lpw && firstOut >= 0) { sum[firstOut] = 1; n = 1; exact = true; }  // Last Place Wins already decided
       else {
         var j2 = { size: size, np: np, own: s2.own, dots: s2.dots, queue: pos.queue.slice(1), randomize: job.randomize, lpw: job.lpw,
                    lpwSettled: false, elimOrder: elim, forfeit: pos.forfeit, tour: null };
         var fwin = (!job.lpw && typeof forcedWinner === 'function') ? forcedWinner(j2, 20000) : -1;
-        if (fwin >= 0) { sum[fwin] = 1; n = 1e6; }   // forced win for someone: exact
+        if (fwin >= 0) { sum[fwin] = 1; n = 1; exact = true; }   // forced win for someone: exact
         else for (var r = 0; r < job.rPer; r++) { var res = rollout(j2, w); for (var k3 = 0; k3 < np; k3++) sum[k3] += res.g[k3]; n++; }
       }
       // a sacrifice: after this move an opponent can take more of the mover's squares than before
       var sac = ci === played && others > 0 && atRisk(s2) > riskBefore;
-      out.push({ i: ci, v: sum[me] / n, n: n, vec: sum.map(function (x) { return x / n; }), sac: sac });
+      out.push({ i: ci, v: sum[me] / n, n: n, exact: exact, vec: sum.map(function (x) { return x / n; }), sac: sac });
     });
     return { cands: out, played: played, mover: me };
   }
@@ -4822,7 +4827,7 @@ function classifyMove(res) {
   if (res.cands.length === 1) return { cls: 'forced', played: played, best: best, loss: 0 };
   // The estimates are noisy (and the best of several noisy numbers is usually a lucky one), so
   // only the part of the difference that's bigger than the noise counts as given away.
-  var se = function(x) { return x.n > 1 ? Math.sqrt(Math.max(x.v * (1 - x.v), 0.02) / x.n) : 0; };
+  var se = function(x) { return (x.exact || x.n <= 1) ? 0 : Math.sqrt(Math.max(x.v * (1 - x.v), 0.02) / x.n); };
   var noise = 1.6 * Math.sqrt(se(best) * se(best) + se(played) * se(played)) * 100;
   var loss = Math.max(0, (best.v - played.v) * 100 - noise), gap = Math.max(0, (best.v - c[1].v) * 100 - noise), cls;
   if (best.v >= 0.999 && played.v < 0.95) cls = 'miss';
@@ -4891,6 +4896,38 @@ function reviewSummary() {
   });
   return per;
 }
+// Win graph: each player's win chance after every move (from the move played), one line per
+// player in their colour; the move being looked at is marked; click to jump to a move.
+function reviewGraphHtml() {
+  var n = review.moves.length, W = 600, H = 120, pad = 6;
+  if (n < 2) return '';
+  var x = function(i) { return pad + (W - 2 * pad) * i / (n - 1); }, y = function(v) { return pad + (H - 2 * pad) * (1 - v); };
+  var lines = '';
+  for (var p = 0; p < review.np; p++) {
+    var pts = [];
+    review.results.forEach(function(res, i) { if (res && res.cands && res.cands[0]) pts.push(x(i).toFixed(1) + ',' + y(res.cands[0].vec[p]).toFixed(1)); });
+    if (pts.length > 1) lines += '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + review.cols[p].dot + '" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>';
+    else if (pts.length === 1) lines += '<circle cx="' + pts[0].split(',')[0] + '" cy="' + pts[0].split(',')[1] + '" r="3" fill="' + review.cols[p].dot + '"/>';
+  }
+  // the labels of the bad moves as dots on the mover's line
+  var marks = '';
+  review.classes.forEach(function(k, i) {
+    if (!k || !review.results[i] || ['blunder', 'mistake', 'miss', 'brilliant', 'great'].indexOf(k.cls) < 0) return;
+    var mv = review.moves[i];
+    marks += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(review.results[i].cands[0].vec[mv.mover]).toFixed(1) + '" r="4.5" fill="' + REVIEW_CLASSES[k.cls].color + '" stroke="#fff" stroke-width="1.5"><title>' + (i + 1) + ': ' + REVIEW_CLASSES[k.cls].label + '</title></circle>';
+  });
+  var cur = '<line x1="' + x(review.at).toFixed(1) + '" x2="' + x(review.at).toFixed(1) + '" y1="0" y2="' + H + '" stroke="var(--text-dark)" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.6"/>';
+  var mid = '<line x1="0" x2="' + W + '" y1="' + y(0.5) + '" y2="' + y(0.5) + '" stroke="#000" stroke-opacity="0.08"/>';
+  return '<div class="rv-graph" title="Win chance after each move — click to jump"><svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" onclick="reviewGraphClick(event, this)">' +
+         '<rect x="0" y="0" width="' + W + '" height="' + H + '" fill="#faf6f3"/>' + mid + lines + marks + cur + '</svg>' +
+         '<span class="rv-ax rv-ax-top">100%</span><span class="rv-ax rv-ax-mid">50%</span><span class="rv-ax rv-ax-bot">0%</span>' +
+         '<div class="rv-graph-legend"><span>move 1</span><span>' + (review.lpw ? 'chance to be out first' : 'win chance') + ' after each move</span><span>move ' + n + '</span></div></div>';
+}
+function reviewGraphClick(e, svg) {
+  var r = svg.getBoundingClientRect(), f = (e.clientX - r.left) / r.width, n = review.moves.length;
+  reviewGo(Math.round(f * (n - 1)));
+}
+
 function openReview() { setDisplay('review-panel', ''); if (review) review.at = Math.min(review.at || 0, review.moves.length - 1); renderReview(); }
 function closeReview() { setDisplay('review-panel', 'none'); }
 function reviewGo(i) { if (!review) return; review.at = Math.max(0, Math.min(review.moves.length - 1, i)); renderReview(); }
@@ -4928,6 +4965,7 @@ function renderReview(soft) {
   }
   h += '<div class="rv-move"><div class="rv-move-head"><span class="lb-pip" style="display:inline-block;background:' + review.cols[m.mover].dot + '"></span> Move ' + (at + 1) + ' of ' + n +
        ' · ' + moverName + (d ? ' <span class="rv-ico" style="background:' + d.color + '">' + d.icon + '</span>' : '') + '</div><div class="rv-desc">' + desc + '</div></div>';
+  h += reviewGraphHtml();
   h += '<div class="rv-board-wrap"><div id="rv-board" class="grid rv-board"></div></div>' +
        '<div class="rv-try" id="rv-try"></div>' +
        (k && k.cls !== 'opening' ? '<div class="rv-tools"><button class="btn rv-tool" onclick="reviewTry(-1)">\u25b6 Play the move played</button>' +
