@@ -4386,9 +4386,9 @@ function tutPlay() {
 // finishing order; the ratings only change if all reports match, and one client applies the
 // change (a transaction makes sure it happens once).
 var RATING_START = 1200;
-// Fixed AI ratings, from ~1,600 AI-vs-AI 1v1 games on 5x5 and 8x8 (Human anchored at 1200,
-// the rating new players start at). Smartass almost never loses, so its number is the least exact.
-var AI_RATINGS = /*AI_RATINGS*/ { dumbass: 490, subhuman: 530, random: 640, novice: 900, human: 1200, smart: 1250, clever: 1500, expert: 1700, master: 1900, smartass: 2100 } /*AI_RATINGS_END*/;
+// Fixed AI ratings, from ~4,100 AI-vs-AI 1v1 games on 5x5 and 8x8 (Human anchored at 1200,
+// the rating new players start at).
+var AI_RATINGS = /*AI_RATINGS*/ { dumbass: 460, subhuman: 500, random: 620, novice: 890, casual: 1090, human: 1200, smart: 1250, clever: 1380, expert: 1520, master: 1700, smartass: 1890 } /*AI_RATINGS_END*/;
 var RATING_CATS = { r1: '1v1', rm: 'Multiplayer' };
 var olGameId = null;
 var myRatings = null;            // this device's own ratings record

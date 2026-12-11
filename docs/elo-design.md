@@ -49,9 +49,10 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
 
 ## Rated AIs
 - AIs have fixed ratings that never change; they anchor the scale.
-- Each difficulty's rating was found from ~1,600 AI-vs-AI 1v1 games (5x5 and 8x8), Human
-  anchored at 1200: Dumbass 490, Subhuman 530, Random 640, Human 1200, Smart 1250, Smartass 2100.
-  (Subhuman is weaker than Random; Smartass almost never loses, so its number is the least exact.)
+- Each difficulty's rating was found from ~4,100 AI-vs-AI 1v1 games (5x5 and 8x8), Human
+  anchored at 1200: Dumbass 460, Subhuman 500, Random 620, Novice 890, Casual 1090, Human 1200,
+  Smart 1250, Clever 1380, Expert 1520, Master 1700, Smartass 1890. Novice/Casual are Human with a
+  50%/25% chance of a random move; Clever/Expert/Master are Smartass with 30%/20%/8%.
 - In-between strengths (e.g. "1300 AI") by blending, e.g. Smartass with a chance of a random move,
   calibrated the same way. Lets the game offer "play an AI near my rating".
 
