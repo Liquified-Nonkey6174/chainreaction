@@ -2206,12 +2206,13 @@ var SIZES = [5, 8, 10, 12, 15, 20, 25, 30];
 var AI_DIFFICULTY = 'random';
 // Weakest to strongest (by measured rating). The in-between levels mix a stronger player
 // with a chance of a random move each turn.
-var AI_DIFFICULTIES = ['dumbass', 'subhuman', 'random', 'novice', 'human', 'smart', 'clever', 'expert', 'master', 'smartass'];
-var AI_DIFFICULTY_LABELS = { dumbass: 'Dumbass', subhuman: 'Subhuman', random: 'Random', novice: 'Novice', human: 'Human', smart: 'Smart',
+var AI_DIFFICULTIES = ['dumbass', 'subhuman', 'random', 'novice', 'casual', 'human', 'smart', 'clever', 'expert', 'master', 'smartass'];
+var AI_DIFFICULTY_LABELS = { dumbass: 'Dumbass', subhuman: 'Subhuman', random: 'Random', novice: 'Novice', casual: 'Casual', human: 'Human', smart: 'Smart',
                              clever: 'Clever', expert: 'Expert', master: 'Master', smartass: 'Smartass' };
 var AI_PROFILES = {
   novice: { base: 'human', rnd: 0.5 },
-  clever: { base: 'smartass', rnd: 0.4 },
+  casual: { base: 'human', rnd: 0.25 },
+  clever: { base: 'smartass', rnd: 0.3 },
   expert: { base: 'smartass', rnd: 0.2 },
   master: { base: 'smartass', rnd: 0.08 }
 };
