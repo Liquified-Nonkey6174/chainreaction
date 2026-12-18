@@ -756,6 +756,38 @@
   .rv-graph svg { width: 100%; height: 110px; display: block; border-radius: 10px; cursor: pointer; }
   .rv-graph-legend { display: flex; justify-content: space-between; font-size: 10px; opacity: 0.55; margin-top: 2px; }
   .rv-list { display: flex; flex-wrap: wrap; gap: 4px; max-height: 110px; overflow-y: auto; justify-content: center; padding: 2px; }
+  .rv-open { font-size: 12px; margin: 0.4rem 0; }
+  .open-tag { cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  .open-toast { position: fixed; top: 18%; left: 50%; transform: translateX(-50%); background: var(--ui-bg, #fff); color: var(--text-dark, #4a2c20); padding: 10px 22px; border-radius: 14px; box-shadow: 0 8px 30px rgba(0,0,0,0.22); z-index: 60; text-align: center; pointer-events: none; font-size: 15px; animation: openIn 0.35s ease-out; transition: opacity 0.5s; }
+  .open-toast.out { opacity: 0; }
+  @keyframes openIn { from { opacity: 0; transform: translate(-50%, -10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+  .lib-tabs, .lib-sizes, .lib-tools { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; margin-bottom: 0.5rem; font-size: 12px; align-items: center; }
+  .lib-tabs .btn, .lib-sizes .btn, .lib-tools .btn, .lib-calc { background: #f1e7de; color: var(--text-dark); border: none; box-shadow: none; }
+  .lib-tabs .btn.sel, .lib-sizes .btn.sel { background: var(--text-dark); color: #fff; }
+  .lib-tools .btn[disabled] { opacity: 0.4; }
+  .lib-sizes .btn { padding: 3px 8px; font-size: 11px; }
+  .lib-note { font-size: 11px; opacity: 0.65; margin: 0.3rem 0 0.5rem; }
+  .lib-kinds { display: grid; gap: 1px; justify-content: center; margin: 0 auto 0.6rem; }
+  .lib-kind { border-radius: 3px; cursor: pointer; background: #efe6dd; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+  .lib-kind.on { box-shadow: inset 0 0 0 2px var(--text-dark); }
+  .lib-kind.blocked { background: repeating-linear-gradient(45deg, #e8ddd2, #e8ddd2 3px, #f6efe8 3px, #f6efe8 6px); cursor: not-allowed; }
+  .lib-explore .lib-kind:not(.blocked):hover { background: #dccbbb; }
+  .lib-head { font-size: 12.5px; margin: 0.4rem 0; }
+  .lib-search { width: 100%; padding: 6px 10px !important; font-size: 12px !important; margin-bottom: 0.4rem; }
+  .lib-item { display: flex; gap: 10px; align-items: center; text-align: left; padding: 6px; border-radius: 10px; background: rgba(0,0,0,0.03); margin-bottom: 5px; }
+  .lib-item.flash { animation: libFlash 1.6s ease-out; }
+  @keyframes libFlash { 0%, 40% { background: #ffe9a8; } 100% { background: rgba(0,0,0,0.03); } }
+  .lib-item.big { margin-top: 0.4rem; }
+  .lib-svg { flex: none; display: block; }
+  .lib-meta { flex: 1; min-width: 0; }
+  .lib-name { font-weight: 800; font-size: 13px; }
+  .lib-code { font-size: 10.5px; opacity: 0.6; margin: 1px 0 4px; }
+  .lib-rec { font-weight: 700; color: #3c8a3c; opacity: 1; }
+  .lib-bar { display: flex; height: 16px; border-radius: 8px; overflow: hidden; font-size: 10px; font-weight: 700; color: #fff; line-height: 16px; }
+  .lib-bar span { display: block; text-align: center; overflow: hidden; }
+  .lib-est-wait { font-size: 10.5px; opacity: 0.5; font-style: italic; }
+  .lib-forced { font-size: 10px; font-weight: 700; color: #1baca6; margin-left: 4px; }
+  .lib-calc { font-size: 10.5px; padding: 2px 8px; }
   .rv-chip { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 700; padding: 2px 6px; border-radius: 10px; background: #f4eee9; cursor: pointer; }
   .rv-chip.on { background: var(--text-dark); color: #fff; }
 </style>
@@ -776,6 +808,7 @@
   <button class="help-link" onclick="showTutorial()">🎓 Tutorial</button>
   <button class="help-link" onclick="showOLPanel('ol-help')" style="margin-left:12px;">Rules</button>
   <button class="help-link" onclick="openStats()" style="margin-left:12px;">📊 Stats</button>
+  <button class="help-link" onclick="openLibrary()" style="margin-left:12px;">📚 Library</button>
   <div id="tut-hint" class="tut-hint" style="display:none;" onclick="showTutorial()">New here? Try the 2-minute tutorial →</div>
   <div class="demo-wrap">
     <div class="demo-grid" id="demo-grid" style="grid-template-columns:repeat(5,44px);"></div>
@@ -1868,6 +1901,7 @@ document.addEventListener('keydown', function(e) {
   var vis = function(id) { var el = $(id); return el && el.style.display !== 'none'; };
   if (e.key === 'Escape') {
     if (vis('tourn-summary')) return setDisplay('tourn-summary', 'none');
+    if (vis('library-panel')) return closeLibrary();
     if (vis('stats-panel')) return closeStats();
     if (vis('settings-panel')) return closeSettings();
     if (vis('cp-panel')) return cancelColourPicker();
@@ -2712,7 +2746,7 @@ function initBoard() {
   roundNum = 0; moveNum = 0;
   lastMoveCell = null; bestChain = { n: 0, p: -1 }; moveExplosions = 0;
   resetGameStats();
-  gameMoves = [];
+  gameMoves = []; currentOpening = null;
   winJobId++; winChance = null; if (typeof renderWinBar === 'function') setTimeout(function() { requestWinChance(); }, 0);
   for (var i = 0; i < NUM_PLAYERS; i++) { placed.push(false); alive.push(true); killCounts.push(0); }
   animating = false;
@@ -3673,7 +3707,7 @@ function doMove(r, c) {
     markLastMove(r, c);
     cell.owner = turn; cell.dots = 3; placed[turn] = true;
     updateCell(r, c); updateCounts();
-    if (allPlaced()) { clearBlockedSquares(); if (!playgroundMode) bumpOpeningThrees(); }
+    if (allPlaced()) { clearBlockedSquares(); if (!playgroundMode) { bumpOpeningThrees(); noteOpening(); } }
     else updateBlockedSquares();
     processExplosions(function() {
       if (!playgroundMode && allPlaced() && checkWin()) return;
@@ -3925,6 +3959,7 @@ function showWin(p) {
   sub.innerHTML = lb + gameStatsHtml();
   playSound('win');
   recordLifetime(p);
+  try { recordOpening(p); } catch (e) {}
   try { startReview(); } catch (e) { console.warn('review failed', e); }
   winJobId++; winChance = null; setDisplay('winbar', 'none');
   var oldHS = document.querySelector('.win-host-settings'); if (oldHS) oldHS.remove();
@@ -3964,7 +3999,7 @@ function updateUI() {
     label.textContent = aiLabel(turn) + (isAI(turn) ? ' thinking…' : "'s turn");
   }
   var rl = document.getElementById('round-label');
-  if (rl) rl.textContent = playgroundMode ? '' : 'Round ' + roundNum;
+  if (rl) rl.innerHTML = playgroundMode ? '' : roundLabelHtml();
 }
 
 // ======== PLAYGROUND MODE ========
@@ -4729,6 +4764,354 @@ function renderRatingsSection() {
 // When the game ends, a background worker estimates the mover's win chance after the move
 // they played and after each other option (simulated play-outs, the same as the win bar),
 // and each move is labelled by how much win chance it gave up compared with the best option.
+// ======== OPENINGS ========
+// An opening is the placement round: every player's first square, in the order they were
+// placed. Turning or flipping the board (the 8 symmetries of a square) gives the same game,
+// so all 8 versions of an opening are one opening: it's stored as the version whose list of
+// square numbers is smallest ("canonical"), and that's what gets named.
+var OPEN_SYM_NAMES = { 2: 'Mirror', 4: 'Reflection', 5: 'Echo', 1: 'Pinwheel', 3: 'Reverse Pinwheel', 6: 'Fold', 7: 'Cross-fold' };
+var OPEN_SYM_PRIORITY = [2, 4, 5, 1, 3, 6, 7];
+var OPEN_LIB_COLS = ['#ef7b7b', '#5c8bd6', '#5cb85c', '#f0b545', '#b07bd6', '#4db6ac', '#ff8a80', '#8d6e63', '#9e9e9e', '#e57fb0'];
+function symCell(t, r, c, n) {
+  switch (t) {
+    case 0: return [r, c];                 // as is
+    case 1: return [c, n - 1 - r];         // turned a quarter clockwise
+    case 2: return [n - 1 - r, n - 1 - c]; // turned half way
+    case 3: return [n - 1 - c, r];         // turned a quarter anticlockwise
+    case 4: return [r, n - 1 - c];         // flipped left-right
+    case 5: return [n - 1 - r, c];         // flipped top-bottom
+    case 6: return [c, r];                 // flipped over the main diagonal
+    default: return [n - 1 - c, n - 1 - r]; // flipped over the other diagonal
+  }
+}
+function canonOpening(n, cells) {
+  var best = null;
+  for (var t = 0; t < 8; t++) {
+    var k = cells.map(function(i) { var p = symCell(t, Math.floor(i / n), i % n, n); return p[0] * n + p[1]; });
+    if (!best) { best = k; continue; }
+    for (var j = 0; j < k.length; j++) { if (k[j] !== best[j]) { if (k[j] < best[j]) best = k; break; } }
+  }
+  return best;
+}
+// The kind of square (same kind = same square after turning/flipping): distances to the
+// nearest edges, smaller first. Its canonical square is row lo, column hi.
+function squareClass(n, i) {
+  var r = Math.floor(i / n), c = i % n, a = Math.min(r, n - 1 - r), b = Math.min(c, n - 1 - c);
+  return a <= b ? [a, b] : [b, a];
+}
+function colName(c) { var s = ''; c++; while (c > 0) { var m = (c - 1) % 26; s = String.fromCharCode(97 + m) + s; c = Math.floor((c - 1) / 26); } return s; }
+function squareCode(n, i) { return colName(i % n) + (Math.floor(i / n) + 1); }
+function squareName(n, i) {
+  var k = squareClass(n, i), lo = k[0], hi = k[1], m = Math.floor((n - 1) / 2);
+  if (lo === m && hi === m) return 'Centre';
+  if (lo === 0 && hi === 0) return 'Corner';
+  if (lo === 0 && hi === 1) return 'Wing';
+  if (lo === 1 && hi === 1) return 'Pocket';
+  if (lo === 0 && hi === m) return 'Mid-edge';
+  if (lo === 1 && hi === 2) return 'Knight';
+  if (lo === 1 && hi === m) return 'Gate';
+  if (lo === 0 && hi === 2) return 'Flank';
+  if (lo === 2 && hi === 2) return 'Bishop';
+  if (lo === m - 1 && hi === m && m >= 3) return 'Inner Gate';
+  return squareCode(n, lo * n + hi).toUpperCase();
+}
+function startTooClose(n, a, b) {
+  var dr = Math.abs(Math.floor(a / n) - Math.floor(b / n)), dc = Math.abs(a % n - b % n);
+  return (dr === 0 || dc === 0) ? dr + dc <= 2 : (dr <= 1 && dc <= 1);
+}
+function openingId(n, key) { return n + '|' + key.length + '|' + key.join(','); }
+var _openNameCache = {};
+// cells: square numbers in placing order (any of the 8 versions)
+function openingInfo(n, cells) {
+  var key = canonOpening(n, cells), id = openingId(n, key);
+  if (_openNameCache[id]) return _openNameCache[id];
+  var np = key.length, s1 = squareName(n, key[0]), name;
+  if (np === 1) name = s1 + ' Opening';
+  else if (np === 2) {
+    var p1 = [Math.floor(key[0] / n), key[0] % n], p2 = [Math.floor(key[1] / n), key[1] % n], c1 = squareClass(n, key[0]), c2 = squareClass(n, key[1]);
+    if (c1[0] === c2[0] && c1[1] === c2[1]) {
+      // the reply is the first square turned or flipped: named after how
+      var rel = 'Twin';
+      for (var q = 0; q < OPEN_SYM_PRIORITY.length; q++) { var t = OPEN_SYM_PRIORITY[q], im = symCell(t, p1[0], p1[1], n); if (im[0] === p2[0] && im[1] === p2[1]) { rel = OPEN_SYM_NAMES[t]; break; } }
+      name = s1 + ' Opening, ' + rel + ' Defence';
+    } else {
+      name = s1 + ' Opening, ' + squareName(n, key[1]) + ' Defence';
+      // the same kind of reply can be on different sides: variations, nearest first
+      var vars = {}, list = [];
+      for (var t2 = 0; t2 < 8; t2++) {
+        var im2 = symCell(t2, c2[0], c2[1], n), b = im2[0] * n + im2[1];
+        if (b === key[0] || startTooClose(n, key[0], b)) continue;
+        var k2 = canonOpening(n, [key[0], b]); if (k2[0] !== key[0]) continue;
+        var vid = k2.join(','); if (vars[vid]) continue;
+        var rr = Math.floor(k2[1] / n), cc = k2[1] % n;
+        vars[vid] = true; list.push({ id: vid, d: Math.hypot(rr - p1[0], cc - p1[1]) });
+      }
+      if (list.length > 1) {
+        list.sort(function(x, y) { return x.d - y.d || (x.id < y.id ? -1 : 1); });
+        var words = list.length === 2 ? ['Near', 'Far'] : list.length === 3 ? ['Near', 'Middle', 'Far'] : list.length === 4 ? ['Close', 'Near', 'Far', 'Distant'] : null;
+        var all = ['Close', 'Near', 'Short', 'Middle', 'Wide', 'Long', 'Far', 'Distant'];
+        var me = key.join(','), ix = 0;
+        for (var v = 0; v < list.length; v++) if (list[v].id === me) ix = v;
+        name += ': ' + (words ? words[ix] : all[Math.round(ix * 7 / (list.length - 1))]) + ' Variation';
+      }
+    }
+  } else {
+    var rest = key.slice(1).map(function(i) { return squareName(n, i); });
+    name = np === 3 ? s1 + ' Opening, ' + rest.join('–') + ' Defence' : np + '-way ' + s1 + ' Opening';
+  }
+  var info = { n: n, np: np, key: key, id: id, name: name, code: key.map(function(i) { return squareCode(n, i); }).join(' ') };
+  _openNameCache[id] = info;
+  return info;
+}
+// All 2-player openings starting on the canonical square of a kind
+function openingReplies(n, first) {
+  var seen = {}, out = [];
+  for (var b = 0; b < n * n; b++) {
+    if (b === first || startTooClose(n, first, b)) continue;
+    var k = canonOpening(n, [first, b]); if (k[0] !== first) continue;
+    var id = k.join(','); if (seen[id]) continue; seen[id] = true;
+    out.push(openingInfo(n, k));
+  }
+  return out;
+}
+function squareKinds(n) {
+  var out = [], m = Math.floor((n - 1) / 2);
+  for (var a = 0; a <= m; a++) for (var b = a; b <= m; b++) out.push(a * n + b);
+  return out;
+}
+
+// ---- this game's opening ----
+var currentOpening = null;
+function noteOpening() {
+  currentOpening = null;
+  if (playgroundMode) return;
+  var pl = gameMoves.filter(function(m) { return m.placement; });
+  if (pl.length !== NUM_PLAYERS) return; // someone forfeited before placing, or we joined late
+  var cells = pl.map(function(m) { return m.r * SIZE + m.c; });
+  currentOpening = { info: openingInfo(SIZE, cells), seats: pl.map(function(m) { return m.mover; }) };
+  var rl = $('round-label'); if (rl) rl.innerHTML = roundLabelHtml();
+  showOpeningToast(currentOpening.info);
+}
+function roundLabelHtml() {
+  var h = 'Round ' + roundNum;
+  if (currentOpening && !playgroundMode) h += ' · <span class="open-tag" onclick="openLibrary(\'' + currentOpening.info.id + '\')" title="Open in the Library">📖 ' + escHtml(currentOpening.info.name) + '</span>';
+  return h;
+}
+function showOpeningToast(info) {
+  var old = $('open-toast'); if (old) old.remove();
+  var el = document.createElement('div'); el.id = 'open-toast'; el.className = 'open-toast';
+  el.innerHTML = '<div style="font-size:10px;opacity:0.7;letter-spacing:0.08em;">OPENING</div><div style="font-weight:800;">' + escHtml(info.name) + '</div>';
+  document.body.appendChild(el);
+  setTimeout(function() { el.classList.add('out'); }, 2600);
+  setTimeout(function() { el.remove(); }, 3200);
+}
+function loadOpeningStats() { try { return JSON.parse(localStorage.getItem('cr-openings') || '{}') || {}; } catch (e) { return {}; } }
+function recordOpening(winner) {
+  if (!currentOpening || playgroundMode || lastPlaceWins) return; // Last Place Wins plays differently
+  if (gameMode === 'online' && (mySlot < 0 || isSpectator)) return;
+  var S = loadOpeningStats(), id = currentOpening.info.id, np = currentOpening.info.np;
+  var e = S[id] || { g: 0, sw: [], mg: 0, mw: 0, ms: [] };
+  while (e.sw.length < np) e.sw.push(0);
+  while (e.ms.length < np) e.ms.push(0);
+  e.g++;
+  var wi = currentOpening.seats.indexOf(winner); if (wi >= 0) e.sw[wi]++;
+  currentOpening.seats.forEach(function(p, ix) {
+    var mine = gameMode === 'online' ? p === mySlot : !isAI(p);
+    if (!mine) return;
+    e.mg++; e.ms[ix]++; if (p === winner) e.mw++;
+  });
+  e.last = Date.now();
+  S[id] = e;
+  try { localStorage.setItem('cr-openings', JSON.stringify(S)); } catch (er) {}
+}
+
+// ---- estimated win chances for an opening (simulated games from the position just after
+// the placement round's explosion, fixed turn order) ----
+var libWorker = null, libJobs = [], libBusy = null, libJobId = 0;
+function loadOpeningEst() { try { return JSON.parse(localStorage.getItem('cr-open-est') || '{}') || {}; } catch (e) { return {}; } }
+var openingEst = null;
+function openingStartPosition(n, key) {
+  var st = { own: new Int16Array(n * n).fill(-1), dots: new Int8Array(n * n) };
+  key.forEach(function(i, ix) { st.own[i] = ix; st.dots[i] = 4; });
+  SmartassAI._internals.cascade(st, n, key.length);
+  return st;
+}
+function estimateOpening(info) {
+  if (!openingEst) openingEst = loadOpeningEst();
+  if (openingEst[info.id] || libJobs.some(function(j) { return j.info.id === info.id; }) || (libBusy && libBusy.info.id === info.id)) return;
+  libJobs.push({ info: info });
+  pumpLibJobs();
+}
+function pumpLibJobs() {
+  if (libBusy || !libJobs.length) return;
+  if (!libWorker) {
+    try {
+      var eng = document.getElementById('smartass-engine');
+      libWorker = new Worker(URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();'], { type: 'text/javascript' })));
+      libWorker.onmessage = function(e) {
+        var d = e.data; if (!libBusy || d.id !== libBusy.id || !d.done) return;
+        var info = libBusy.info; libBusy = null;
+        if (!openingEst) openingEst = loadOpeningEst();
+        openingEst[info.id] = { w: d.wins.map(function(x) { return Math.round(1000 * x / d.total) / 1000; }), n: d.forced ? 0 : d.total, f: !!d.forced };
+        try { localStorage.setItem('cr-open-est', JSON.stringify(openingEst)); } catch (er) {}
+        updateLibEst(info);
+        pumpLibJobs();
+      };
+    } catch (e) { libJobs = []; return; }
+  }
+  var job = libJobs.shift(), info = job.info, n = info.n, st = openingStartPosition(n, info.key);
+  libBusy = { id: ++libJobId, info: info };
+  var queue = []; for (var p = 0; p < info.np; p++) queue.push(p);
+  libWorker.postMessage({ id: libJobId, size: n, np: info.np, own: Array.from(st.own), dots: Array.from(st.dots), queue: queue, randomize: false,
+                          round: 2, lpw: false, lpwSettled: false, elimOrder: [], forfeit: queue.map(function() { return false; }), tour: null,
+                          budget: n <= 8 ? 900 : 1500, maxRollouts: n <= 8 ? 1500 : 600 });
+}
+function estHtml(info) {
+  if (!openingEst) openingEst = loadOpeningEst();
+  var e = openingEst[info.id];
+  if (!e) return '<span class="lib-est-wait">estimating…</span>';
+  return '<span class="lib-bar">' + e.w.map(function(w, ix) {
+    return w > 0.004 ? '<span style="flex-basis:' + (w * 100).toFixed(1) + '%;background:' + OPEN_LIB_COLS[ix % OPEN_LIB_COLS.length] + '" title="' + ordinal(ix + 1) + ' to place: ' + Math.round(w * 100) + '%">' + (w >= 0.14 ? Math.round(w * 100) + '%' : '') + '</span>' : '';
+  }).join('') + '</span>' + (e.f ? '<span class="lib-forced" title="Exact: a forced win">forced</span>' : '');
+}
+function ordinal(k) { return k + (k % 10 === 1 && k % 100 !== 11 ? 'st' : k % 10 === 2 && k % 100 !== 12 ? 'nd' : k % 10 === 3 && k % 100 !== 13 ? 'rd' : 'th'); }
+function updateLibEst(info) {
+  var els = document.querySelectorAll('[data-est="' + info.id + '"]');
+  for (var i = 0; i < els.length; i++) els[i].innerHTML = estHtml(info);
+}
+
+// ---- small board pictures ----
+function openingSvg(n, cells, px, highlight) {
+  var s = px / n, h = '<svg class="lib-svg" width="' + px + '" height="' + px + '" viewBox="0 0 ' + px + ' ' + px + '">';
+  h += '<rect width="' + px + '" height="' + px + '" rx="' + Math.min(6, px / 12) + '" fill="#f6efe8"/>';
+  if (n <= 15) for (var g = 1; g < n; g++) h += '<line x1="' + (g * s) + '" y1="0" x2="' + (g * s) + '" y2="' + px + '" stroke="#e4d8cc" stroke-width="0.6"/><line x1="0" y1="' + (g * s) + '" x2="' + px + '" y2="' + (g * s) + '" stroke="#e4d8cc" stroke-width="0.6"/>';
+  cells.forEach(function(i, ix) {
+    var x = (i % n) * s, y = Math.floor(i / n) * s, col = OPEN_LIB_COLS[ix % OPEN_LIB_COLS.length];
+    h += '<rect x="' + (x + s * 0.08) + '" y="' + (y + s * 0.08) + '" width="' + (s * 0.84) + '" height="' + (s * 0.84) + '" rx="' + (s * 0.2) + '" fill="' + col + '"' + (highlight === ix ? ' stroke="#4a2c20" stroke-width="1.5"' : '') + '/>';
+    if (s >= 9) h += '<text x="' + (x + s / 2) + '" y="' + (y + s / 2) + '" font-size="' + (s * 0.55) + '" text-anchor="middle" dominant-baseline="central" fill="#fff" font-weight="700">' + (ix + 1) + '</text>';
+  });
+  return h + '</svg>';
+}
+
+// ---- the Library ----
+var lib = { tab: 'browse', size: 5, first: 0, explore: [], filter: '' };
+function openLibrary(focusId) {
+  if (focusId) {
+    var p = focusId.split('|'), n = +p[0], key = p[2].split(',').map(Number);
+    lib.size = n;
+    if (key.length === 2) { lib.tab = 'browse'; lib.first = key[0]; lib.focus = focusId; }
+    else { lib.tab = 'explore'; lib.explore = key.slice(); }
+  }
+  setDisplay('library-panel', '');
+  renderLibrary();
+  if (lib.focus) setTimeout(function() { var el = document.querySelector('[data-oid="' + lib.focus + '"]'); if (el) { el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); } lib.focus = null; }, 30);
+}
+function closeLibrary() { setDisplay('library-panel', 'none'); libJobs = []; }
+function libSet(k, v) {
+  lib[k] = v;
+  if (k === 'size') { lib.first = 0; lib.explore = []; }
+  libJobs = [];
+  renderLibrary();
+}
+function libRecordHtml(id) {
+  var e = loadOpeningStats()[id]; if (!e || !e.g) return '';
+  return '<span class="lib-rec" title="Games you played with this opening (wins)">You: ' + e.mw + '/' + e.mg + ' won</span>';
+}
+function renderLibrary() {
+  var body = $('library-body'); if (!body) return;
+  var h = '<div class="lib-tabs">' + [['browse', '🗺️ Browse'], ['explore', '🧪 Explorer'], ['played', '📒 My openings']].map(function(t) {
+    return '<button class="btn' + (lib.tab === t[0] ? ' sel' : '') + '" onclick="libSet(\'tab\',\'' + t[0] + '\')">' + t[1] + '</button>';
+  }).join('') + '</div>';
+  if (lib.tab !== 'played') {
+    h += '<div class="lib-sizes">Board: ' + SIZES.map(function(n) { return '<button class="btn' + (lib.size === n ? ' sel' : '') + '" onclick="libSet(\'size\',' + n + ')">' + n + '×' + n + '</button>'; }).join('') + '</div>';
+  }
+  if (lib.tab === 'browse') h += libBrowseHtml();
+  else if (lib.tab === 'explore') h += libExploreHtml();
+  else h += libPlayedHtml();
+  body.innerHTML = h;
+  // estimates for what's on screen, small boards first in line
+  if (lib.tab === 'browse') libVisible.forEach(estimateOpening);
+  else if (lib.tab === 'explore' && lib.exploreInfo) estimateOpening(lib.exploreInfo);
+}
+var libVisible = [];
+function libBrowseHtml() {
+  var n = lib.size, kinds = squareKinds(n), cell = Math.max(10, Math.min(34, Math.floor(300 / n)));
+  if (kinds.indexOf(lib.first) < 0) lib.first = kinds[0];
+  var fk = squareClass(n, lib.first);
+  // the board: every square shows its kind; click one to see the openings that start there
+  var h = '<div class="lib-note">Squares that match when the board is turned or flipped are the same kind, so each opening below stands for all 8 of its turned and flipped versions. Pick where the first player starts:</div>';
+  h += '<div class="lib-kinds" style="grid-template-columns:repeat(' + n + ',' + cell + 'px);">';
+  for (var i = 0; i < n * n; i++) {
+    var k = squareClass(n, i), on = k[0] === fk[0] && k[1] === fk[1], tint = n > 12 ? (on ? '#c0574f' : '#efe6dd') : 'hsl(' + ((k[0] * 47 + k[1] * 23) % 360) + ',45%,' + (on ? 55 : 86) + '%)';
+    h += '<div class="lib-kind' + (on ? ' on' : '') + '" style="height:' + cell + 'px;background:' + tint + '" title="' + escHtml(squareName(n, i)) + '" onclick="libSet(\'first\',' + (k[0] * n + k[1]) + ')"></div>';
+  }
+  h += '</div>';
+  var reps = openingReplies(n, lib.first), S = loadOpeningStats();
+  h += '<div class="lib-head"><b>' + escHtml(squareName(n, lib.first)) + ' Opening</b> · ' + reps.length + ' replies for 2 players · ' + kinds.length + ' kinds of first square on ' + n + '×' + n + '</div>';
+  var q = (lib.filter || '').toLowerCase();
+  h += '<input class="lib-search" placeholder="Search names…" value="' + escHtml(lib.filter || '') + '" oninput="lib.filter=this.value;libRefreshList()">';
+  h += '<div id="lib-list">' + libListHtml(reps, q, S) + '</div>';
+  h += '<div class="lib-note" style="margin-top:0.5rem;">Win chances: simulated games from just after the opening explosion, players then moving in placing order. 1st to place is red, 2nd blue.</div>';
+  return h;
+}
+function libListHtml(reps, q, S) {
+  var list = reps.filter(function(o) { return !q || o.name.toLowerCase().indexOf(q) >= 0 || o.code.indexOf(q) >= 0; });
+  var cap = 60, shown = list.slice(0, cap);
+  libVisible = lib.size <= 12 ? shown : [];
+  var px = 64;
+  var h = shown.map(function(o) {
+    var e = S[o.id];
+    return '<div class="lib-item" data-oid="' + o.id + '">' + openingSvg(o.n, o.key, px) +
+      '<div class="lib-meta"><div class="lib-name">' + escHtml(o.name) + '</div><div class="lib-code">' + o.code + (e && e.g ? ' · ' + libRecordHtml(o.id) : '') + '</div>' +
+      '<div class="lib-est" data-est="' + o.id + '">' + (lib.size <= 12 ? estHtml(o) : '<button class="btn lib-calc" onclick="this.parentNode.innerHTML=estHtml(_openNameCache[\'' + o.id + '\']);estimateOpening(_openNameCache[\'' + o.id + '\'])">Estimate win chances</button>') + '</div></div></div>';
+  }).join('');
+  if (list.length > cap) h += '<div class="lib-note">…and ' + (list.length - cap) + ' more. Search to narrow it down.</div>';
+  if (!list.length) h += '<div class="lib-note">No openings match.</div>';
+  return h;
+}
+function libRefreshList() {
+  var el = $('lib-list'); if (!el) return;
+  libJobs = [];
+  el.innerHTML = libListHtml(openingReplies(lib.size, lib.first), (lib.filter || '').toLowerCase(), loadOpeningStats());
+  libVisible.forEach(estimateOpening);
+}
+function libExploreHtml() {
+  var n = lib.size, cell = Math.max(10, Math.min(34, Math.floor(300 / n))), ex = lib.explore;
+  var h = '<div class="lib-note">Click squares in placing order to build any opening (any number of players). The first-square spacing rule applies.</div>';
+  h += '<div class="lib-kinds lib-explore" style="grid-template-columns:repeat(' + n + ',' + cell + 'px);">';
+  for (var i = 0; i < n * n; i++) {
+    var ix = ex.indexOf(i), blocked = ix < 0 && ex.some(function(a) { return startTooClose(n, a, i); });
+    h += '<div class="lib-kind' + (blocked ? ' blocked' : '') + '" style="height:' + cell + 'px;' + (ix >= 0 ? 'background:' + OPEN_LIB_COLS[ix % OPEN_LIB_COLS.length] + ';color:#fff;' : '') + 'font-size:' + Math.floor(cell * 0.5) + 'px" onclick="libExploreClick(' + i + ')">' + (ix >= 0 && cell >= 14 ? ix + 1 : '') + '</div>';
+  }
+  h += '</div><div class="lib-tools"><button class="btn" onclick="lib.explore.pop();renderLibrary()"' + (ex.length ? '' : ' disabled') + '>↶ Undo square</button><button class="btn" onclick="lib.explore=[];renderLibrary()"' + (ex.length ? '' : ' disabled') + '>Clear</button></div>';
+  lib.exploreInfo = null;
+  if (ex.length >= 2) {
+    var info = openingInfo(n, ex); lib.exploreInfo = info;
+    h += '<div class="lib-item big">' + openingSvg(n, info.key, 96) + '<div class="lib-meta"><div class="lib-name">' + escHtml(info.name) + '</div><div class="lib-code">' + info.code + ' (stored the way round with the smallest square numbers) ' + libRecordHtml(info.id) + '</div><div class="lib-est" data-est="' + info.id + '">' + estHtml(info) + '</div></div></div>';
+  } else if (ex.length === 1) h += '<div class="lib-head">' + escHtml(squareName(n, ex[0])) + ' — now place the 2nd player.</div>';
+  return h;
+}
+function libExploreClick(i) {
+  var n = lib.size, ex = lib.explore, ix = ex.indexOf(i);
+  if (ix >= 0) { ex.splice(ix, 1); renderLibrary(); return; }
+  var anyFree = false;
+  for (var b = 0; b < n * n && !anyFree; b++) if (ex.indexOf(b) < 0 && !ex.some(function(a) { return startTooClose(n, a, b); })) anyFree = true;
+  if (anyFree && ex.some(function(a) { return startTooClose(n, a, i); })) return;
+  if (ex.length >= 16) return;
+  ex.push(i); libJobs = []; renderLibrary();
+}
+function libPlayedHtml() {
+  var S = loadOpeningStats(), ids = Object.keys(S).filter(function(id) { return S[id].g; });
+  if (!ids.length) return '<div class="lib-note" style="margin-top:1rem;">No openings recorded yet. Finish a game (not Last Place Wins) and its opening shows up here.</div>';
+  ids.sort(function(a, b) { return S[b].mg - S[a].mg || S[b].g - S[a].g || (S[b].last || 0) - (S[a].last || 0); });
+  var h = '<div class="stats-wrap"><table class="stats-table"><thead><tr><th></th><th style="text-align:left">Opening</th><th>Board</th><th>Games</th><th title="Games you won with it">You won</th><th title="How often the 1st player to place went on to win">1st won</th></tr></thead><tbody>';
+  ids.forEach(function(id) {
+    var e = S[id], p = id.split('|'), n = +p[0], info = openingInfo(n, p[2].split(',').map(Number));
+    h += '<tr class="rv-click" onclick="openLibrary(\'' + id + '\')"><td>' + openingSvg(n, info.key, 34) + '</td><td style="text-align:left"><b>' + escHtml(info.name) + '</b><div style="font-size:10px;opacity:0.6">' + info.code + '</div></td><td>' + n + '×' + n + ' · ' + info.np + 'p</td><td>' + e.g + '</td><td>' + (e.mg ? e.mw + '/' + e.mg : '—') + '</td><td>' + Math.round(100 * (e.sw[0] || 0) / e.g) + '%</td></tr>';
+  });
+  return h + '</tbody></table></div>';
+}
+
 var gameMoves = [];          // { own, dots, mover, r, c, queue, elimOrder, forfeit, placement }
 var review = null;           // the review of the last finished game
 
@@ -4850,7 +5233,7 @@ function startReview() {
   for (var i = 0; i < NUM_PLAYERS; i++) { names.push(PN(i)); cols.push(PC(i)); }
   var fin = []; for (var r = 0; r < SIZE; r++) for (var c = 0; c < SIZE; c++) fin.push({ owner: board[r][c].owner, dots: board[r][c].dots });
   review = { id: Date.now(), size: SIZE, np: NUM_PLAYERS, lpw: !!lastPlaceWins, names: names, cols: cols, moves: gameMoves.slice(),
-             results: [], classes: [], done: false, upto: 0, final: fin, at: 0 };
+             results: [], classes: [], done: false, upto: 0, final: fin, at: 0, opening: currentOpening };
   try {
     if (!reviewWorker) {
       var eng = document.getElementById('smartass-engine');
@@ -4951,12 +5334,16 @@ function renderReview(soft) {
          REVIEW_ORDER.map(function(c) { var v = s.counts[c] || 0; return '<td' + (v ? ' class="rv-click" onclick="reviewJump(\'' + c + '\')" title="Next ' + REVIEW_CLASSES[c].label + '"' : '') + '>' + (v || '<span style="opacity:0.3">0</span>') + '</td>'; }).join('') + '</tr>';
   }
   h += '</tbody></table></div>';
+  if (review.opening) h += '<div class="rv-open">Opening: <span class="open-tag" onclick="openLibrary(\'' + review.opening.info.id + '\')" title="See it in the Library">📖 <b>' + escHtml(review.opening.info.name) + '</b></span> <span style="opacity:0.55">' + review.opening.info.code + '</span></div>';
   // the move being looked at
   var d = k ? REVIEW_CLASSES[k.cls] : null;
   var moverName = escHtml(review.names[m.mover]), sq = function(i) { return 'row ' + (Math.floor(i / review.size) + 1) + ', column ' + (i % review.size + 1); };
   var desc;
   if (!k) desc = '<span style="opacity:0.6">Not analysed yet…</span>';
-  else if (k.cls === 'opening') desc = moverName + ' placed their first square.';
+  else if (k.cls === 'opening') {
+    desc = moverName + ' placed their first square: <b>' + escHtml(squareName(review.size, m.r * review.size + m.c)) + '</b> (' + squareCode(review.size, m.r * review.size + m.c) + ').';
+    if (review.opening) desc += ' The opening: <span class="open-tag" onclick="openLibrary(\'' + review.opening.info.id + '\')">📖 ' + escHtml(review.opening.info.name) + '</span>.';
+  }
   else {
     desc = '<b style="color:' + d.color + '">' + d.label + '</b> — ' + d.text + '. ' +
       moverName + '\'s win chance after this move: <b>' + Math.round(k.played.v * 100) + '%</b>';
@@ -5105,6 +5492,7 @@ function rvFly(grid, from, to, col) {
 
 document.addEventListener('keydown', function(e) {
   var p = $('review-panel'); if (!p || p.style.display === 'none' || !review) return;
+  var lp = $('library-panel'); if (lp && lp.style.display !== 'none') { if (e.key === 'Escape') { e.stopImmediatePropagation(); closeLibrary(); } return; }
   if (e.key === 'ArrowLeft') { e.preventDefault(); reviewGo(review.at - 1); }
   else if (e.key === 'ArrowRight') { e.preventDefault(); reviewGo(review.at + 1); }
   else if (e.key === 'Escape') { e.stopImmediatePropagation(); closeReview(); }
@@ -5946,7 +6334,7 @@ function olExecuteMove(r, c, cb) {
     markLastMove(r, c);
     cell.owner = turn; cell.dots = 3; placed[turn] = true;
     updateCell(r, c); updateCounts();
-    if (allPlaced()) { clearBlockedSquares(); if (!playgroundMode) bumpOpeningThrees(); }
+    if (allPlaced()) { clearBlockedSquares(); if (!playgroundMode) { bumpOpeningThrees(); noteOpening(); } }
     else updateBlockedSquares();
     processExplosions(function() {
       if (allPlaced() && olCheckWin()) { if (cb) cb(); return; }
@@ -6072,6 +6460,7 @@ function olShowWin(p) {
   sub.innerHTML = lb + gameStatsHtml();
   playSound('win');
   recordLifetime(p);
+  try { recordOpening(p); } catch (e) {}
   try { startReview(); } catch (e) { console.warn('review failed', e); }
   winJobId++; winChance = null; setDisplay('winbar', 'none');
   // Remove old host settings
@@ -6265,7 +6654,7 @@ function updateOLUI() {
     else label.textContent = PN(turn) + "'s turn";
   }
   var rl = $('round-label');
-  if (rl) rl.textContent = 'Round ' + roundNum;
+  if (rl) rl.innerHTML = roundLabelHtml();
 }
 
 // ======== DEMO GAME ON MAIN MENU ========
@@ -8097,6 +8486,14 @@ function loadMainPublicRooms() {
     <h2>🏆 Tournament results</h2>
     <div id="tsum-body"></div>
     <div style="margin-top:0.8rem;"><button class="mbtn primary" onclick="setDisplay('tourn-summary','none')">Done</button></div>
+  </div>
+</div>
+
+<div class="ol-panel" id="library-panel" style="display:none;z-index:150;" onclick="if(event.target===this)closeLibrary()">
+  <div class="ol-card" style="max-width:min(640px, 96vw);width:auto;">
+    <h2>📚 Opening Library</h2>
+    <div id="library-body"></div>
+    <div style="margin-top:0.8rem;"><button class="mbtn primary" onclick="closeLibrary()">Done</button></div>
   </div>
 </div>
 
