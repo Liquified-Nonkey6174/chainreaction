@@ -7,6 +7,13 @@ def prep(fs):
     m, w, o, d = load(fs, size)
     X = np.concatenate([features(o[k:k + 100000], d[k:k + 100000], m[k:k + 100000], size) for k in range(0, len(m), 100000)])
     y = (w == m).astype(np.float32)
+    if os.environ.get('TD') == '1':
+        y = np.concatenate([np.fromfile(f + '.td', dtype=np.float32) for f in fs])
+        assert len(y) == len(X)
+    if os.environ.get('HAND') == '1':
+        Hd = np.concatenate([np.fromfile(f + '.hand', dtype=np.float32).reshape(-1, 26) for f in fs])
+        assert len(Hd) == len(X), (len(Hd), len(X))
+        X = np.concatenate([X, Hd], axis=1)
     return X, y
 if len(files) == 1:
     X, y = prep(files); cut = int(len(y) * 0.85); Xt, yt, Xv, yv = X[:cut], y[:cut], X[cut:], y[cut:]

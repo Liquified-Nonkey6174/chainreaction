@@ -38,7 +38,27 @@ and Python 3 with numpy.
 What was measured: about 36,000 round-1 games, then 20,000 games per round played by the
 previous round's network. The round-2 network (32 hidden units) won 63% of games against Smartass
 from random openings, and 68% with the opening book. Round 3 and a 48-unit network did no
-better head-to-head. The network didn't help on 8x8 when scaled, so it's only used on 5x5.
+better head-to-head.
+
+## 8x8 (didn't work)
+
+16,000 8x8 games (Smartass searching 3 moves deep, for speed; 1.6 million positions) were
+recorded and several networks trained on them. None beat Smartass's hand-made evaluation:
+
+- trained on game results: 43%, and 46% even with 2.5x the thinking time;
+- with Smartass's 13 hand-made measures as extra inputs: 25%;
+- trained on TD(lambda) targets (`td.py`: each position learns from the network's own estimate
+  of the next positions, blended with the result, which suits long games): 20%;
+- the 5x5 network scaled up to 8x8: 30%.
+
+An 8x8 game lasts ~100 moves, so the final result says little about an early position, and
+recording enough games from strong play is slow (about 3 games a second per core at the
+quickest). What did help on 8x8 was thinking longer: Smartass at 1s per move beat Smartass at
+0.4s in 56% of games, so Godlike thinks 1s per move on boards bigger than 5x5.
+
+```bash
+python3 td.py model.json 8 0.8 d8_1.txt d8_2.txt   # writes d8_1.txt.td ...; then TD=1 python3 train.py ...
+```
 
 ## Opening book (5x5)
 
