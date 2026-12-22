@@ -65,8 +65,10 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
   | Master | 1700 | 1350 |
   | Smartass | 1890 | 1390 |
   | Genius | 1940 | 1390 |
+  | Godlike | 1970 | 1410 |
 
-- 1v1: ~4,100 AI-vs-AI games (5x5 and 8x8), plus ~600 Genius-vs-Smartass games.
+- 1v1: ~4,100 AI-vs-AI games (5x5 and 8x8), plus ~600 Genius-vs-Smartass games and ~360
+  Godlike games. 5x5 and 8x8 count equally.
 - Multiplayer: ~4,200 AI-only games with 3-6 players (5x5 and 8x8). Every pair of players in a
   game counts as one result (higher finish wins, same finish is a draw), the same way multiplayer
   ratings are updated. Skill matters much less with more players, so the spread is much smaller.
@@ -76,6 +78,10 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
   and 100 simulated starts instead of 10 on other boards. Searching deeper or longer during
   the game, wider reply checks, exact forced-win checks and Monte-Carlo move choice were all
   tried and didn't beat Smartass, so they aren't used.
+- Godlike is Genius plus a trained neural network that judges positions in its 1v1 search, on
+  5x5 only (scaled to 8x8 it played worse, so bigger boards use the hand-made evaluation). It
+  won 68% of 5x5 games against Smartass and 57.5% against Genius. In multiplayer it only helps
+  once two players are left. How it was trained: `tools/ai-training/README.md`.
 - In-between strengths (e.g. "1300 AI") by blending, e.g. Smartass with a chance of a random move,
   calibrated the same way. Lets the game offer "play an AI near my rating".
 
