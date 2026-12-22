@@ -49,10 +49,33 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
 
 ## Rated AIs
 - AIs have fixed ratings that never change; they anchor the scale.
-- Each difficulty's rating was found from ~4,100 AI-vs-AI 1v1 games (5x5 and 8x8), Human
-  anchored at 1200: Dumbass 460, Subhuman 500, Random 620, Novice 890, Casual 1090, Human 1200,
-  Smart 1250, Clever 1380, Expert 1520, Master 1700, Smartass 1890. Novice/Casual are Human with a
-  50%/25% chance of a random move; Clever/Expert/Master are Smartass with 30%/20%/8%.
+- Each difficulty has two ratings, 1v1 and multiplayer, both with Human anchored at 1200:
+
+  | Level | 1v1 | Multiplayer |
+  |---|---|---|
+  | Dumbass | 460 | 820 |
+  | Subhuman | 500 | 890 |
+  | Random | 620 | 920 |
+  | Novice | 890 | 1070 |
+  | Casual | 1090 | 1110 |
+  | Human | 1200 | 1200 |
+  | Smart | 1250 | 1200 |
+  | Clever | 1380 | 1250 |
+  | Expert | 1520 | 1290 |
+  | Master | 1700 | 1350 |
+  | Smartass | 1890 | 1390 |
+  | Genius | 1940 | 1390 |
+
+- 1v1: ~4,100 AI-vs-AI games (5x5 and 8x8), plus ~600 Genius-vs-Smartass games.
+- Multiplayer: ~4,200 AI-only games with 3-6 players (5x5 and 8x8). Every pair of players in a
+  game counts as one result (higher finish wins, same finish is a draw), the same way multiplayer
+  ratings are updated. Skill matters much less with more players, so the spread is much smaller.
+- Novice/Casual are Human with a 50%/25% chance of a random move; Clever/Expert/Master are
+  Smartass with 30%/20%/8%. Genius is Smartass with much better first-square choice: an
+  opening book on 5x5 (every 2-player opening played out 300 times by Smartass-level players),
+  and 100 simulated starts instead of 10 on other boards. Searching deeper or longer during
+  the game, wider reply checks, exact forced-win checks and Monte-Carlo move choice were all
+  tried and didn't beat Smartass, so they aren't used.
 - In-between strengths (e.g. "1300 AI") by blending, e.g. Smartass with a chance of a random move,
   calibrated the same way. Lets the game offer "play an AI near my rating".
 
