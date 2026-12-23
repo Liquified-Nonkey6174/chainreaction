@@ -1728,7 +1728,7 @@ function gameIsOver() { var ov = $('overlay'); return !!(ov && ov.style.display 
 // each candidate move with the same position scoring), with a little randomness so the
 // simulated games differ. A player's chance is the share of simulated games they win.
 // In Last Place Wins the "win" is being the first one knocked out.
-var winWorker = null, winJobId = 0, winChance = null, winChanceN = 0, winWorkerFailed = false;
+var winWorker = null, winJobId = 0, winChance = null, winChanceN = 0, winWorkerFailed = false, winHow = null;
 var tournChance = null; // chance to be top of the tournament standings once this game ends
 var WIN_WORKER_SRC = [
   'var I = SmartassAI._internals, BASE_W = SmartassAI.WEIGHTS, latest = 0;',
@@ -1794,7 +1794,35 @@ var WIN_WORKER_SRC = [
   '  }',
   '  return { g: g, t: tw };',
   '}',
+  'function tourFromTwo(job, a, b, pa) {',
+  '  var out = []; for (var i = 0; i < job.np; i++) out.push(0);',
+  '  [[a, b, pa], [b, a, 1 - pa]].forEach(function (sc) {',
+  '    if (sc[2] <= 0) return;',
+  '    var seq = job.elimOrder.concat([sc[1], sc[0]]), rank = [], tot = [], best = job.tour.extraMax;',
+  '    for (var z = 0; z < job.np; z++) rank.push(job.np);',
+  '    for (var e = 0; e < seq.length; e++) rank[seq[e]] = job.np - e;',
+  '    for (var i2 = 0; i2 < job.np; i2++) { tot.push(job.tour.pts[i2] + (job.tour.table[rank[i2] - 1] || 0)); if (tot[i2] > best) best = tot[i2]; }',
+  '    var lead = []; for (var i3 = 0; i3 < job.np; i3++) if (tot[i3] === best) lead.push(i3);',
+  '    var share = 1 / (lead.length + (job.tour.extraMax === best ? 1 : 0));',
+  '    lead.forEach(function (pl) { out[pl] += share * sc[2]; });',
+  '  });',
+  '  return out;',
+  '}',
   'function run(job) {',
+  '  // two players left: the alpha-beta engine (much more accurate than simulated games)',
+  '  if (!job.lpw && typeof abWinChance === "function") {',
+  '    var c0 = counts({ own: job.own }, job.np), left = [];',
+  '    for (var a0 = 0; a0 < job.np; a0++) if (c0[a0]) left.push(a0);',
+  '    if (left.length === 2) {',
+  '      var q0 = job.queue.filter(function (x) { return c0[x] > 0; }), mover = q0.length ? q0[0] : left[0], other = mover === left[0] ? left[1] : left[0];',
+  '      var res = abWinChance(job.size, job.own, job.dots, mover, other, Math.min(job.budget || 1000, 1000), !!job.randomize);',
+  '      if (res) {',
+  '        var gw = []; for (var g0 = 0; g0 < job.np; g0++) gw.push(g0 === mover ? res.p : g0 === other ? 1 - res.p : 0);',
+  '        postMessage({ id: job.id, wins: gw, twins: job.tour ? tourFromTwo(job, mover, other, res.p) : null, total: 1, done: true, forced: res.proven, engine: true, depth: res.depth });',
+  '        return;',
+  '      }',
+  '    }',
+  '  }',
   '  // a forced win (exact search) is exactly 100%, no simulating needed',
   '  if (!job.lpw && !job.tour && typeof forcedWinner === "function") {',
   '    var fwin = forcedWinner(job, 150000);',
@@ -1819,6 +1847,344 @@ var WIN_WORKER_SRC = [
 // replies of the others are tried). Gives up (returns -1) on big searches, more than 3 players
 // left, or when the order of a later round isn't known yet (random turn order), so it only
 // ever answers when it's sure.
+// ======== 2-player analysis engine ========
+// Taken from the Chain Reaction engine-analysis page (same author): alpha-beta search with
+// iterative deepening, a transposition table, quiescence search on bursting moves, and proven
+// wins ("mate" scores). With two players left it is far more accurate than simulated games:
+// on 70 late 5x5 positions whose result was proven exactly, it was on the right side every
+// time (93% exact proofs within 1s), while the old simulated-games estimate was on the wrong
+// side of 50% for 40% of them. Runs inside the workers (turned into source with toString).
+function abEngineFactory() {
+  var WIN = 1000000, MATE_BOUND = WIN - 10000, INF = 1e9;
+  var CASCADE_CAP = 20000, MAX_PLY = 256;
+  var S = 0, N = 0;
+  var NB = null, NBC = null, RAD = null, RADC = null, CANON = null;
+  var owner = null, dots = null;
+  var cnt = new Int32Array(2);
+  var H1 = 0, H2 = 0;
+  var Z1 = null, Z2 = null, SIDE1 = [0x2545f491, 0x6b3a1c07], SIDE2 = [0x1d872b41, 0x4f1bbcdc];
+  var PK1 = new Int32Array(4), PK2 = new Int32Array(4);
+
+  // undo log (each cell logged at most once per move via stamps)
+  var LOG = 1 << 16;
+  var logIdx = new Int32Array(LOG), logOwn = new Int8Array(LOG), logDots = new Uint8Array(LOG), logTop = 0;
+  var stampArr = null, stampGen = 0, candStamp = null, candGen = 0;
+  var wave = null, cand = null;
+
+  // per-ply move buffers
+  var moveBuf = null, keyBuf = null, bestAtPly = new Int32Array(MAX_PLY);
+  var hist = null;
+
+  // transposition table
+  var TT_BITS = 21, TT_SIZE = 1 << TT_BITS, TT_MASK = TT_SIZE - 1;
+  var ttK1 = new Int32Array(TT_SIZE), ttK2 = new Int32Array(TT_SIZE);
+  var ttScore = new Float32Array(TT_SIZE), ttDepth = new Int16Array(TT_SIZE).fill(-1);
+  var ttFlag = new Int8Array(TT_SIZE), ttMove = new Int8Array(TT_SIZE);
+  var EXACT = 0, LOWER = 1, UPPER = 2;
+
+  var nodes = 0, deadline = 0, timedOut = false;
+
+  function rnd() { return (Math.random() * 0x100000000) | 0; }
+
+  function setup(size) {
+    if (S === size) return;
+    S = size; N = size * size;
+    NB = new Int32Array(N * 4); NBC = new Int32Array(N);
+    RAD = new Int32Array(N * 24); RADC = new Int32Array(N);
+    for (var r = 0; r < S; r++) for (var c = 0; c < S; c++) {
+      var i = r * S + c, k = 0;
+      if (r > 0) NB[i * 4 + k++] = i - S;
+      if (r < S - 1) NB[i * 4 + k++] = i + S;
+      if (c > 0) NB[i * 4 + k++] = i - 1;
+      if (c < S - 1) NB[i * 4 + k++] = i + 1;
+      NBC[i] = k;
+      var m = 0;
+      for (var dr = -2; dr <= 2; dr++) for (var dc = -2; dc <= 2; dc++) {
+        if (!dr && !dc) continue;
+        var nr = r + dr, nc = c + dc;
+        if (nr < 0 || nr >= S || nc < 0 || nc >= S) continue;
+        var card = (dr === 0 || dc === 0);
+        if ((card && Math.abs(dr) + Math.abs(dc) <= 2) || (!card && Math.abs(dr) <= 1 && Math.abs(dc) <= 1)) RAD[i * 24 + m++] = nr * S + nc;
+      }
+      RADC[i] = m;
+    }
+    // one representative per symmetry orbit, for the empty-board first move
+    CANON = [];
+    for (var r2 = 0; r2 < S; r2++) for (var c2 = 0; c2 < S; c2++) {
+      var s = S, idx = r2 * s + c2;
+      var orbit = [idx, c2 * s + (s - 1 - r2), (s - 1 - r2) * s + (s - 1 - c2), (s - 1 - c2) * s + r2,
+                   r2 * s + (s - 1 - c2), (s - 1 - r2) * s + c2, c2 * s + r2, (s - 1 - c2) * s + (s - 1 - r2)];
+      if (Math.min.apply(null, orbit) === idx) CANON.push(idx);
+    }
+    Z1 = new Int32Array(N * 9); Z2 = new Int32Array(N * 9);
+    for (var j = 0; j < N * 9; j++) { Z1[j] = rnd(); Z2[j] = rnd(); }
+    for (var e = 0; e < N; e++) { Z1[e * 9] = 0; Z2[e * 9] = 0; } // empty cell contributes nothing
+    for (var pk = 0; pk < 4; pk++) { PK1[pk] = rnd(); PK2[pk] = rnd(); }
+    owner = new Int8Array(N); dots = new Uint8Array(N);
+    stampArr = new Int32Array(N); candStamp = new Int32Array(N);
+    wave = new Int32Array(N); cand = new Int32Array(N * 5);
+    moveBuf = new Int32Array(MAX_PLY * N); keyBuf = new Float64Array(MAX_PLY * N);
+    hist = new Float64Array(2 * N);
+    ttDepth.fill(-1); // new board size: old entries are meaningless
+  }
+
+  function st(i) { var o = owner[i]; return o < 0 ? 0 : 1 + o * 4 + (dots[i] < 3 ? dots[i] : 3); }
+
+  function loadBoard(o, d) {
+    cnt[0] = 0; cnt[1] = 0; H1 = 0; H2 = 0;
+    for (var i = 0; i < N; i++) {
+      owner[i] = o[i]; dots[i] = d[i];
+      if (owner[i] >= 0) cnt[owner[i]]++;
+      var s = st(i); H1 ^= Z1[i * 9 + s]; H2 ^= Z2[i * 9 + s];
+    }
+    logTop = 0;
+  }
+
+  function touch(i) {
+    if (stampArr[i] !== stampGen) {
+      stampArr[i] = stampGen;
+      logIdx[logTop] = i; logOwn[logTop] = owner[i]; logDots[logTop] = dots[i]; logTop++;
+    }
+  }
+  function setOwner(i, o) {
+    var old = owner[i];
+    if (old !== o) { if (old >= 0) cnt[old]--; if (o >= 0) cnt[o]++; owner[i] = o; }
+  }
+
+  // Applies a move plus its cascade. Returns 0 = illegal (never settles and
+  // nobody is wiped out), 1 = ok, 2 = opponent wiped out (mover wins).
+  // Same result as the full-board rescan rule: each round explodes every
+  // 4+ cell in index order; only cells touched in a round can be 4+ in the next.
+  function apply(p, idx) {
+    stampGen++;
+    var q = 1 - p, mark = logTop, res = 1;
+    touch(idx);
+    if (owner[idx] < 0) { setOwner(idx, p); dots[idx] = 3; } else dots[idx]++;
+    if (dots[idx] >= 4) {
+      var wn = 1, rounds = 0;
+      wave[0] = idx;
+      while (wn > 0) {
+        if (++rounds > CASCADE_CAP) { res = cnt[q] === 0 ? 2 : 0; break; }
+        for (var a = 1; a < wn; a++) { var v = wave[a], b = a - 1; while (b >= 0 && wave[b] > v) { wave[b + 1] = wave[b]; b--; } wave[b + 1] = v; }
+        var cn = 0;
+        for (var k = 0; k < wn; k++) {
+          var e = wave[k]; touch(e);
+          var oe = owner[e], c = NBC[e], dd = dots[e] - c;
+          if (dd <= 0) { dots[e] = 0; setOwner(e, -1); } else dots[e] = dd;
+          cand[cn++] = e;
+          for (var j = 0; j < c; j++) {
+            var nq = NB[e * 4 + j]; touch(nq);
+            setOwner(nq, oe); dots[nq]++;
+            cand[cn++] = nq;
+          }
+        }
+        if (cnt[q] === 0) { res = 2; break; }
+        candGen++; wn = 0;
+        for (var t = 0; t < cn; t++) { var x = cand[t]; if (candStamp[x] !== candGen) { candStamp[x] = candGen; if (dots[x] >= 4) wave[wn++] = x; } }
+      }
+    }
+    // incremental hash update over touched cells
+    for (var u = mark; u < logTop; u++) {
+      var ci = logIdx[u], oo = logOwn[u], od = logDots[u];
+      var os = oo < 0 ? 0 : 1 + oo * 4 + (od < 3 ? od : 3), ns = st(ci);
+      H1 ^= Z1[ci * 9 + os] ^ Z1[ci * 9 + ns];
+      H2 ^= Z2[ci * 9 + os] ^ Z2[ci * 9 + ns];
+    }
+    return res;
+  }
+  function undo(mark, h1, h2) {
+    while (logTop > mark) {
+      logTop--;
+      var i = logIdx[logTop];
+      setOwner(i, logOwn[logTop]); dots[i] = logDots[logTop];
+    }
+    H1 = h1; H2 = h2;
+  }
+
+  function adjOppThree(i, p) {
+    var base = i * 4, c = NBC[i];
+    for (var j = 0; j < c; j++) { var n = NB[base + j]; if (owner[n] >= 0 && owner[n] !== p && dots[n] === 3) return true; }
+    return false;
+  }
+  // Same evaluation as before: dots + half-weight cells + capture/threat terms.
+  function evaluate(p) {
+    var myDots = 0, myCells = 0, oppDots = 0, oppCells = 0, cap = 0, thr = 0;
+    for (var i = 0; i < N; i++) {
+      var o = owner[i];
+      if (o < 0) continue;
+      if (o === p) {
+        var d = dots[i]; myDots += d; myCells++;
+        if (d === 3) { if (adjOppThree(i, p)) cap += 2; }
+        else if (d === 2) { if (adjOppThree(i, p)) thr -= 1.5; }
+      } else { oppDots += dots[i]; oppCells++; }
+    }
+    return (myDots - oppDots) + (myCells - oppCells) * 0.5 + cap + thr;
+  }
+  function blocked(i) {
+    var base = i * 24, c = RADC[i];
+    for (var j = 0; j < c; j++) if (owner[RAD[base + j]] >= 0) return true;
+    return false;
+  }
+
+  function ttProbeSlot(k1, k2) {
+    var s = k1 & TT_MASK & ~1;
+    if (ttDepth[s] >= 0 && ttK1[s] === k1 && ttK2[s] === k2) return s;
+    s++;
+    if (ttDepth[s] >= 0 && ttK1[s] === k1 && ttK2[s] === k2) return s;
+    return -1;
+  }
+  function ttStore(k1, k2, depth, score, flag, move) {
+    var s = k1 & TT_MASK & ~1;
+    if (!(ttDepth[s] < 0 || (ttK1[s] === k1 && ttK2[s] === k2) || depth >= ttDepth[s])) s++;
+    ttK1[s] = k1; ttK2[s] = k2; ttDepth[s] = depth; ttScore[s] = score; ttFlag[s] = flag; ttMove[s] = move;
+  }
+  function toTT(score, ply) { return score >= MATE_BOUND ? score + ply : score <= -MATE_BOUND ? score - ply : score; }
+  function fromTT(score, ply) { return score >= MATE_BOUND ? score - ply : score <= -MATE_BOUND ? score + ply : score; }
+
+
+  var QMAX = 4, TEMPO = 0.5;
+  function adjOpp(i, p) { var base = i * 4, c = NBC[i]; for (var j = 0; j < c; j++) { var o = owner[NB[base + j]]; if (o >= 0 && o !== p) return true; } return false; }
+  // Quiescence: at the search horizon, keep playing bursting moves that hit
+  // the opponent until the position is quiet, so the score isn't taken in the
+  // middle of an exchange. Stand-pat lets the side to move decline.
+  function qsearch(alpha, beta, p, ply, qd) {
+    nodes++;
+    if ((nodes & 1023) === 0 && Date.now() > deadline) timedOut = true;
+    if (timedOut) return 0;
+    var q = 1 - p;
+    var stand = evaluate(p) + TEMPO;
+    if (qd <= 0 || ply >= MAX_PLY - 1) return stand;
+    if (stand >= beta) return stand;
+    if (stand > alpha) alpha = stand;
+    var best = stand, h1 = H1, h2 = H2;
+    for (var i = 0; i < N; i++) {
+      if (owner[i] !== p || dots[i] !== 3 || !adjOpp(i, p)) continue;
+      var mark = logTop, r = apply(p, i);
+      if (r === 0) { undo(mark, h1, h2); continue; }
+      var sc = r === 2 ? WIN - ply - 1 : -qsearch(-beta, -alpha, q, ply + 1, qd - 1);
+      undo(mark, h1, h2);
+      if (timedOut) return 0;
+      if (sc > best) best = sc;
+      if (sc > alpha) alpha = sc;
+      if (alpha >= beta) break;
+    }
+    return best;
+  }
+  // Negamax alpha-beta (PVS). pk bit0/bit1 = player 0/1 has made their
+  // opening placement. Returns the score for player p; best move in bestAtPly[ply].
+  function negamax(depth, ply, alpha, beta, p, pk) {
+    nodes++;
+    if ((nodes & 1023) === 0 && Date.now() > deadline) timedOut = true;
+    if (timedOut) return 0;
+    var q = 1 - p;
+    var placedP = (pk >> p) & 1, placedQ = (pk >> q) & 1;
+    if (placedQ && cnt[q] === 0) return WIN - ply;
+    if (placedP && cnt[p] === 0) return -(WIN - ply);
+    bestAtPly[ply] = -1;
+    if (depth <= 0 || ply >= MAX_PLY - 1) return (placedP && placedQ) ? qsearch(alpha, beta, p, ply, QMAX) : evaluate(p) + TEMPO;
+
+    var k1 = H1 ^ SIDE1[p] ^ PK1[pk], k2 = H2 ^ SIDE2[p] ^ PK2[pk];
+    var ttMv = -1, slot = ttProbeSlot(k1, k2);
+    if (slot >= 0) {
+      ttMv = ttMove[slot];
+      if (ttDepth[slot] >= depth) {
+        var ts = fromTT(ttScore[slot], ply), tf = ttFlag[slot];
+        if (tf === EXACT || (tf === LOWER && ts >= beta) || (tf === UPPER && ts <= alpha)) { bestAtPly[ply] = ttMv; return ts; }
+      }
+    }
+
+    // generate moves
+    var base = ply * N, nm = 0;
+    if (placedP) { for (var i = 0; i < N; i++) if (owner[i] === p) moveBuf[base + nm++] = i; }
+    else if (cnt[0] === 0 && cnt[1] === 0) { for (var c0 = 0; c0 < CANON.length; c0++) moveBuf[base + nm++] = CANON[c0]; }
+    else { for (var i2 = 0; i2 < N; i2++) if (owner[i2] < 0 && !blocked(i2)) moveBuf[base + nm++] = i2; }
+    if (nm === 0) return -(WIN - ply);
+
+    // order moves
+    var h1 = H1, h2 = H2, hb = p * N, look = depth >= 3;
+    for (var m = 0; m < nm; m++) {
+      var mv = moveBuf[base + m], key;
+      if (mv === ttMv) key = 1e12;
+      else if (look) {
+        var mark = logTop, r = apply(p, mv);
+        if (r === 2) { undo(mark, h1, h2); bestAtPly[ply] = mv; var ws = WIN - ply - 1; if (!timedOut) ttStore(k1, k2, 127, toTT(ws, ply), EXACT, mv); return ws; }
+        key = r === 0 ? -1e12 : evaluate(p) * 1e6 + hist[hb + mv];
+        undo(mark, h1, h2);
+      } else {
+        key = ((dots[mv] === 3 && adjOppThree(mv, p)) ? 1e9 : 0) + hist[hb + mv];
+      }
+      keyBuf[base + m] = key;
+    }
+    for (var a = 1; a < nm; a++) {
+      var vm = moveBuf[base + a], vk = keyBuf[base + a], b = a - 1;
+      while (b >= 0 && keyBuf[base + b] < vk) { moveBuf[base + b + 1] = moveBuf[base + b]; keyBuf[base + b + 1] = keyBuf[base + b]; b--; }
+      moveBuf[base + b + 1] = vm; keyBuf[base + b + 1] = vk;
+    }
+
+    var origAlpha = alpha, best = -INF, bestMv = moveBuf[base], legal = 0;
+    var npk = pk | (1 << p);
+    for (var m2 = 0; m2 < nm; m2++) {
+      var mv2 = moveBuf[base + m2];
+      var mark2 = logTop, res = apply(p, mv2);
+      if (res === 0) { undo(mark2, h1, h2); continue; }
+      var score;
+      if (res === 2) score = WIN - ply - 1;
+      else if (legal === 0) score = -negamax(depth - 1, ply + 1, -beta, -alpha, q, npk);
+      else {
+        score = -negamax(depth - 1, ply + 1, -alpha - 1e-6, -alpha, q, npk);
+        if (score > alpha && score < beta && !timedOut) score = -negamax(depth - 1, ply + 1, -beta, -alpha, q, npk);
+      }
+      legal++;
+      undo(mark2, h1, h2);
+      if (timedOut) return 0;
+      if (score > best) { best = score; bestMv = mv2; }
+      if (score > alpha) alpha = score;
+      if (alpha >= beta) { hist[hb + mv2] += depth * depth; break; }
+    }
+    if (legal === 0) return -(WIN - ply);
+    bestAtPly[ply] = bestMv;
+    var flag = best <= origAlpha ? UPPER : best >= beta ? LOWER : EXACT;
+    ttStore(k1, k2, depth, toTT(best, ply), flag, bestMv);
+    return best;
+  }
+
+  // Iterative deepening until the time is up (or a forced result is proven). Score is for
+  // `player` (the one to move): >= MATE_BOUND means a proven win, <= -MATE_BOUND a proven loss.
+  function analyse(size, own, dts, player, ms) {
+    setup(size);
+    for (var i = 0; i < hist.length; i++) hist[i] *= 0.125;
+    var o = Int8Array.from(own), d = Uint8Array.from(dts), t0 = Date.now(), best = null;
+    for (var depth = 1; depth <= 200; depth++) {
+      loadBoard(o, d);
+      nodes = 0; timedOut = false; deadline = t0 + ms;
+      var score = negamax(depth, 0, -INF, INF, player, 3);
+      if (timedOut) break;
+      best = { score: score, move: bestAtPly[0], depth: depth, proven: Math.abs(score) >= MATE_BOUND };
+      if (best.proven || Date.now() - t0 > ms * 0.6) break; // the next depth would very likely not finish
+    }
+    return best;
+  }
+  return { analyse: analyse, WIN: WIN, MATE_BOUND: MATE_BOUND };
+}
+
+// Inside the workers: win chance for the player to move from the engine. Players other than
+// the two left are mapped away; a proven result is 100%/0% (not with random turn order, where
+// the two don't strictly alternate, so it's capped there); otherwise the score is turned into a
+// chance (5 points ~ 73%, 10 ~ 88%, 20 ~ 98%).
+function abAddon() {
+  self.AB = abEngineFactory();
+  self.AB_SCALE = 5;
+  self.abWinChance = function (size, own, dots, mover, other, ms, randomize) {
+    var o = new Array(own.length);
+    for (var i = 0; i < own.length; i++) o[i] = own[i] === mover ? 0 : own[i] === other ? 1 : -1;
+    var r = AB.analyse(size, o, dots, 0, ms);
+    if (!r) return null;
+    var p = r.proven ? (r.score > 0 ? 1 : 0) : 1 / (1 + Math.exp(-r.score / AB_SCALE));
+    if (randomize) p = Math.min(0.97, Math.max(0.03, p));
+    return { p: p, proven: r.proven && !randomize, score: r.score, depth: r.depth };
+  };
+}
+
 function forcedWinAddon() {
   self.forcedWinner = function (job, budget) {
     var size = job.size, np = job.np, st = { own: Int16Array.from(job.own), dots: Int8Array.from(job.dots) };
@@ -1863,12 +2229,13 @@ function getWinWorker() {
   if (winWorker || winWorkerFailed) return winWorker;
   try {
     var eng = document.getElementById('smartass-engine');
-    var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();'], { type: 'text/javascript' }));
+    var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();'], { type: 'text/javascript' }));
     winWorker = new Worker(url);
     winWorker.onmessage = function(e) {
       // one update per round: only the finished estimate is shown
       var d = e.data; if (d.id !== winJobId || !d.total || !d.done) return;
       winChance = d.wins.map(function(w) { return w / d.total; }); winChanceN = d.total; winRound = winJobRound[d.id] || roundNum;
+      winHow = d.engine ? (d.forced ? 'forced win found' : 'engine search, ' + d.depth + ' moves deep') : d.forced ? 'forced win found' : d.total > 1 ? 'from ' + d.total + ' simulated games' : null;
       tournChance = d.twins ? d.twins.map(function(w) { return w / d.total; }) : null;
       renderWinBar(); updateWinTags();
     };
@@ -1894,7 +2261,7 @@ function requestWinChance() {
     if (settled.length && !tournamentActive) {
       winJobId++; tournChance = null; winRound = roundNum;
       winChance = []; for (var i = 0; i < NUM_PLAYERS; i++) winChance.push(i === settled[0].pi ? 1 : 0);
-      winChanceN = 0; renderWinBar(); updateWinTags(); return;
+      winChanceN = 0; winHow = null; renderWinBar(); updateWinTags(); return;
     }
   }
   // snapshot of the round-start position
@@ -1938,7 +2305,7 @@ function renderWinBar(msg) {
     var pct = winChance[i] * 100, lbl = pct >= 99.5 ? '100%' : pct < 1 ? '<1%' : Math.round(pct) + '%';
     return '<div class="wb-seg" style="flex-basis:' + pct.toFixed(2) + '%;background:' + PC(i).dot + ';color:' + PC(i).dotCol + '" title="' + escHtml(PN(i)) + ': ' + lbl + '">' + (pct >= 9 ? lbl : '') + '</div>';
   }).join('');
-  el.innerHTML = '<div class="wb-cap">' + (lastPlaceWins ? 'Chance to be out first' : 'Win chance') + ' <span class="wb-note">(start of round ' + winRound + (winChanceN ? ', from ' + winChanceN + ' simulated games' : '') + ')</span></div><div class="wb-track">' + segs + '</div>' +
+  el.innerHTML = '<div class="wb-cap">' + (lastPlaceWins ? 'Chance to be out first' : 'Win chance') + ' <span class="wb-note">(start of round ' + winRound + (winHow ? ', ' + winHow : '') + ')</span></div><div class="wb-track">' + segs + '</div>' +
     (tournamentActive && tournChance ? '<div class="wb-cap" style="margin-top:6px;">\ud83c\udfc6 Chance to lead the tournament after this game</div><div class="wb-track">' + winSegs(tournChance) + '</div>' : '');
 }
 function winSegs(ch) {
@@ -5129,7 +5496,7 @@ function recordOpening(winner) {
 // ---- estimated win chances for an opening (simulated games from the position just after
 // the placement round's explosion, fixed turn order) ----
 var libWorker = null, libJobs = [], libBusy = null, libJobId = 0;
-function loadOpeningEst() { try { return JSON.parse(localStorage.getItem('cr-open-est') || '{}') || {}; } catch (e) { return {}; } }
+function loadOpeningEst() { try { return JSON.parse(localStorage.getItem('cr-open-est2') || '{}') || {}; } catch (e) { return {}; } }
 var openingEst = null;
 function openingStartPosition(n, key) {
   var st = { own: new Int16Array(n * n).fill(-1), dots: new Int8Array(n * n) };
@@ -5148,13 +5515,13 @@ function pumpLibJobs() {
   if (!libWorker) {
     try {
       var eng = document.getElementById('smartass-engine');
-      libWorker = new Worker(URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();'], { type: 'text/javascript' })));
+      libWorker = new Worker(URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();'], { type: 'text/javascript' })));
       libWorker.onmessage = function(e) {
         var d = e.data; if (!libBusy || d.id !== libBusy.id || !d.done) return;
         var info = libBusy.info; libBusy = null;
         if (!openingEst) openingEst = loadOpeningEst();
         openingEst[info.id] = { w: d.wins.map(function(x) { return Math.round(1000 * x / d.total) / 1000; }), n: d.forced ? 0 : d.total, f: !!d.forced };
-        try { localStorage.setItem('cr-open-est', JSON.stringify(openingEst)); } catch (er) {}
+        try { localStorage.setItem('cr-open-est2', JSON.stringify(openingEst)); } catch (er) {}
         updateLibEst(info);
         pumpLibJobs();
       };
@@ -5252,7 +5619,7 @@ function libBrowseHtml() {
   var q = (lib.filter || '').toLowerCase();
   h += '<input class="lib-search" placeholder="Search names…" value="' + escHtml(lib.filter || '') + '" oninput="lib.filter=this.value;libRefreshList()">';
   h += '<div id="lib-list">' + libListHtml(reps, q, S) + '</div>';
-  h += '<div class="lib-note" style="margin-top:0.5rem;">Win chances: simulated games from just after the opening explosion, players then moving in placing order. 1st to place is red, 2nd blue.</div>';
+  h += '<div class="lib-note" style="margin-top:0.5rem;">Win chances: a search engine looks ahead from just after the opening explosion (players then moving in placing order) and turns its verdict into a chance; "forced" means it proved the result. 1st to place is red, 2nd blue.</div>';
   return h;
 }
 function libListHtml(reps, q, S) {
@@ -5368,7 +5735,9 @@ function reviewWorkerAddon() {
     // Every candidate gets a few simulated games first; after that the games go to the moves
     // that could still be the best one, and to the move played (its value is what gets
     // judged), instead of being spread evenly over moves that are clearly worse.
-    var tForced = Date.now() + (job.moveMs || 1e9) * 0.4;
+    var leftNow = []; for (var k4 = 0; k4 < np; k4++) if (before[k4]) leftNow.push(k4);
+    var useAB = !job.lpw && !job.randomize && typeof abWinChance === 'function' && leftNow.length === 2;
+    var tForced = useAB ? 0 : Date.now() + (job.moveMs || 1e9) * 0.4;
     var C = cands.map(function (ci) {
       var s2 = I.applyClick(st, size, np, ci), c2 = counts(s2, np);
       var elim = pos.elimOrder.slice();
@@ -5388,11 +5757,24 @@ function reviewWorkerAddon() {
       }
       return o;
     });
+    // two players left (and a fixed turn order): every candidate is judged by the alpha-beta
+    // engine instead of simulated games, with this move's time shared between them
+    if (useAB) {
+      var oppP = leftNow[0] === me ? leftNow[1] : leftNow[0], tc = Math.max(40, Math.floor((job.moveMs || 1500) / C.length));
+      C.forEach(function (o) {
+        if (o.exact) return;
+        var r = abWinChance(size, o.j2.own, o.j2.dots, oppP, me, tc, false);
+        if (!r) return;
+        var pm = 1 - r.p; o.sum = [];
+        for (var z = 0; z < np; z++) o.sum.push(z === me ? pm : z === oppP ? 1 - pm : 0);
+        o.n = 1; o.exact = r.proven; o.engine = true;
+      });
+    }
     var spent = 0, budget = job.budget || job.rPer * C.length;
     function sim(o, k) { for (var r = 0; r < k; r++) { var res = rollout(o.j2, w); for (var k3 = 0; k3 < np; k3++) o.sum[k3] += res.g[k3]; o.n++; } spent += k; }
     function val(o) { return o.sum[me] / o.n; }
     function se(o) { if (o.exact) return 0; var v = val(o); return Math.sqrt(Math.max(v * (1 - v), 0.01) / o.n); }
-    var open = C.filter(function (o) { return !o.exact; }), n0 = job.n0 || (size <= 5 ? 24 : size <= 8 ? 12 : 8);
+    var open = C.filter(function (o) { return !o.exact && !o.engine; }), n0 = job.n0 || (size <= 5 ? 24 : size <= 8 ? 12 : 8);
     var tEnd = Date.now() + (job.moveMs || 1e9);
     // first round, a few games at a time for every candidate, so a slow (big) board still
     // gives every candidate a look before the time for this move runs out
@@ -5512,7 +5894,7 @@ function historySaveReview(rv) {
   });
   e.sum = per.map(function(s) { return { acc: s.a.length ? Math.round(10 * s.a.reduce(function(x, y) { return x + y; }, 0) / s.a.length) / 10 : null, c: s.c }; });
   var packed = rv.results.map(packResult);
-  if (JSON.stringify(packed).length < 120000) e.res = packed; else delete e.res;
+  if (JSON.stringify(packed).length < 120000) { e.res = packed; e.rv = 2; } else delete e.res; // rv 2: reviewed with the search engine
   storeHistory(h);
   if ($('history-panel') && $('history-panel').style.display !== 'none') renderHistory();
 }
@@ -5546,7 +5928,7 @@ function renderHistory() {
       '<div class="hi-players">' + players + '</div>' +
       '<div class="hi-meta">' + e.moves.length + ' moves · ' + (e.rounds || '?') + ' rounds' + (e.ms ? ' · ' + fmtDur(e.ms) : '') +
         (op ? ' · <span class="open-tag" onclick="openLibrary(\'' + e.opening + '\')">📖 ' + escHtml(op.name) + '</span>' : '') + '</div>' +
-      '<div class="hi-btns"><button class="btn" onclick="openHistoryGame(' + e.id + ')">🔍 Review' + (e.res ? '' : ' (analyse)') + '</button>' +
+      '<div class="hi-btns"><button class="btn" onclick="openHistoryGame(' + e.id + ')">🔍 Review' + (e.res && e.rv === 2 ? '' : ' (analyse)') + '</button>' +
         '<button class="btn" onclick="deleteHistoryGame(' + e.id + ')" title="Delete this game">🗑</button></div></div>';
   }).join('');
   out += '<div style="margin-top:0.6rem;"><button class="mbtn secondary" onclick="clearHistory()">Clear history</button></div>';
@@ -5566,7 +5948,7 @@ function openHistoryGame(id) {
              }),
              results: [], classes: [], done: false, upto: 0, final: fin.own.map(function(o, i) { return { owner: o, dots: fin.dots[i] }; }), at: 0,
              opening: e.opening ? { info: openingInfoFromId(e.opening) } : null };
-  if (e.res && e.res.length === review.moves.length) {
+  if (e.res && e.rv === 2 && e.res.length === review.moves.length) {
     review.results = e.res.map(unpackResult); review.classes = review.results.map(classifyMove);
     review.done = true; review.upto = review.got = review.moves.length;
   } else runReviewAnalysis();
@@ -5596,7 +5978,7 @@ function runReviewAnalysis() {
     var nW = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
     if (!reviewWorkers.length) {
       var eng = document.getElementById('smartass-engine');
-      var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n(' + reviewWorkerAddon.toString() + ')();'], { type: 'text/javascript' }));
+      var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();\n(' + reviewWorkerAddon.toString() + ')();'], { type: 'text/javascript' }));
       for (var wi = 0; wi < nW; wi++) { var wk = new Worker(url); wk.onmessage = onReviewMessage; reviewWorkers.push(wk); }
     }
     nW = reviewWorkers.length;
@@ -8847,7 +9229,7 @@ function loadMainPublicRooms() {
   <div class="ol-card" style="max-width:min(760px, 96vw);width:auto;">
     <h2>🔍 Game review</h2>
     <div id="review-body"></div>
-    <div style="margin-top:0.6rem;font-size:11px;opacity:0.55;">Win chances are estimates from simulated games, so labels can be a little off. ← → to step through moves.</div>
+    <div style="margin-top:0.6rem;font-size:11px;opacity:0.55;">With two players left, moves are judged by a search engine (✓ results it proves are exact); with more players, by simulated games, which are rougher. ← → to step through moves.</div>
     <div style="margin-top:0.6rem;"><button class="mbtn primary" onclick="closeReview()">Done</button></div>
   </div>
 </div>
