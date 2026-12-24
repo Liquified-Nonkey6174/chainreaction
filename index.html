@@ -1829,12 +1829,14 @@ var WIN_WORKER_SRC = [
   '    if (fwin >= 0) { var ww = []; for (var q = 0; q < job.np; q++) ww.push(q === fwin ? 1 : 0); postMessage({ id: job.id, wins: ww, twins: null, total: 1, done: true, forced: true }); return; }',
   '  }',
   '  var w = job.lpw ? BASE_W.map(function (x) { return -x; }) : BASE_W;',
+  '  // 3+ players left: Smartass-level finishes (the engine takes over once two are left)',
+  '  var strong = !job.lpw && typeof playoutStrong === "function" && job.size <= 10;',
   '  var wins = [], twins = []; for (var i = 0; i < job.np; i++) { wins.push(0); twins.push(0); }',
   '  var total = 0, t0 = Date.now(), lastPost = t0;',
   '  (function chunk() {',
   '    if (job.id !== latest) return;',
   '    var end = Date.now() + 35;',
-  '    while (Date.now() < end && total < job.maxRollouts) { var r = rollout(job, w); for (var p = 0; p < job.np; p++) { wins[p] += r.g[p]; twins[p] += r.t[p]; } total++; }',
+  '    while (Date.now() < end && total < job.maxRollouts) { var r = strong ? playoutStrong(job) : rollout(job, w); for (var p = 0; p < job.np; p++) { wins[p] += r.g[p]; twins[p] += r.t[p]; } total++; }',
   '    var done = total >= job.maxRollouts || Date.now() - t0 > job.budget;',
   '    if (done || Date.now() - lastPost > 220) { lastPost = Date.now(); postMessage({ id: job.id, wins: wins, twins: job.tour ? twins : null, total: total, done: done }); }',
   '    if (!done) setTimeout(chunk, 0);',
@@ -2185,6 +2187,75 @@ function abAddon() {
   };
 }
 
+// Inside the workers: one simulated finish of a game with 3+ players left. Everyone plays
+// like Smartass (with a 3% chance of a random move), and once two players are left the
+// alpha-beta engine judges the rest instead of playing it out. The old quick simulations
+// (one-move lookahead, 12% random moves) picked the right favourite in only ~38% of 3-4
+// player positions; this picks it in 94-98%, against references from 1,000 Smartass-level
+// finishes per position (5x5; on 8x8, 72-78% against 36%). Used up to 10x10: on bigger
+// boards one Smartass-level finish can take longer than the whole time budget.
+function multiAddon() {
+  var FAST = null;
+  function finishShares(job, seq, weight, g, t) {
+    var np = job.np, rank = [];
+    for (var z = 0; z < np; z++) rank.push(np);
+    for (var e = 0; e < seq.length; e++) rank[seq[seq.length - 1 - e]] = e + 1; // last in the order = 1st
+    for (var i = 0; i < np; i++) if (rank[i] === 1) g[i] += weight;
+    if (job.tour) {
+      var tot = [], best = job.tour.extraMax;
+      for (var i2 = 0; i2 < np; i2++) { tot.push(job.tour.pts[i2] + (job.tour.table[rank[i2] - 1] || 0)); if (tot[i2] > best) best = tot[i2]; }
+      var lead = []; for (var i3 = 0; i3 < np; i3++) if (tot[i3] === best) lead.push(i3);
+      var share = 1 / (lead.length + (job.tour.extraMax === best ? 1 : 0));
+      lead.forEach(function (pl) { t[pl] += share * weight; });
+    }
+  }
+  self.playoutStrong = function (job) {
+    if (!FAST || FAST.size !== job.size) {
+      FAST = { size: job.size }; var d = I.DEFAULT_OPTS; for (var k in d) FAST[k] = d[k]; FAST.timeMs2p = 40; FAST.depth2p = 4;
+    }
+    var size = job.size, np = job.np, st = { own: Int16Array.from(job.own), dots: Int8Array.from(job.dots) };
+    var c = counts(st, np), alive = c.map(function (x) { return x > 0; }), elims = [], g = [], t = [];
+    for (var i = 0; i < np; i++) { g.push(0); t.push(0); }
+    var queue = job.queue.filter(function (x) { return alive[x]; }), cap = size * size * 4 + 150, b = [];
+    for (var r = 0; r < size; r++) { b.push([]); for (var cc = 0; cc < size; cc++) b[r].push({ owner: -1, dots: 0 }); }
+    for (var m = 0; m < cap; m++) {
+      var left = []; for (var q = 0; q < np; q++) if (alive[q]) left.push(q);
+      if (left.length <= 1) break;
+      if (!queue.length) {
+        queue = left.slice();
+        if (job.randomize) for (var s1 = queue.length - 1; s1 > 0; s1--) { var j1 = Math.floor(Math.random() * (s1 + 1)); var tt = queue[s1]; queue[s1] = queue[j1]; queue[j1] = tt; }
+      }
+      var p = queue.shift(); if (!alive[p]) continue;
+      if (left.length === 2 && typeof abWinChance === 'function') {
+        var other = left[0] === p ? left[1] : left[0], res = abWinChance(size, st.own, st.dots, p, other, 3, job.randomize);
+        if (res) {
+          var base = job.elimOrder.concat(elims);
+          finishShares(job, base.concat([other, p]), res.p, g, t);
+          finishShares(job, base.concat([p, other]), 1 - res.p, g, t);
+          return { g: g, t: t };
+        }
+      }
+      var own = [], mv;
+      for (var i4 = 0; i4 < st.own.length; i4++) if (st.own[i4] === p) own.push(i4);
+      if (Math.random() < 0.03) mv = own[Math.floor(Math.random() * own.length)];
+      else {
+        for (var i5 = 0; i5 < st.own.length; i5++) { var cell = b[(i5 / size) | 0][i5 % size]; cell.owner = st.own[i5]; cell.dots = st.dots[i5]; }
+        var after = queue.filter(function (x) { return alive[x]; });
+        for (var q2 = 0; q2 < np; q2++) if (alive[q2] && q2 !== p && after.indexOf(q2) < 0) after.push(q2);
+        var pk = null; try { pk = SmartassAI.pickMove(b, size, p, { numPlayers: np, alive: alive.slice(), order: after, lose: false }, null, FAST); } catch (err) {}
+        mv = pk ? pk[0] * size + pk[1] : own[Math.floor(Math.random() * own.length)];
+      }
+      st = I.applyClick(st, size, np, mv);
+      c = counts(st, np);
+      for (var k2 = 0; k2 < np; k2++) if (alive[k2] && !c[k2]) { alive[k2] = false; elims.push(k2); }
+    }
+    var rest = []; for (var a = 0; a < np; a++) if (alive[a]) rest.push(a);
+    rest.sort(function (x, y) { return c[x] - c[y]; });
+    finishShares(job, job.elimOrder.concat(elims, rest), 1, g, t);
+    return { g: g, t: t };
+  };
+}
+
 function forcedWinAddon() {
   self.forcedWinner = function (job, budget) {
     var size = job.size, np = job.np, st = { own: Int16Array.from(job.own), dots: Int8Array.from(job.dots) };
@@ -2229,7 +2300,7 @@ function getWinWorker() {
   if (winWorker || winWorkerFailed) return winWorker;
   try {
     var eng = document.getElementById('smartass-engine');
-    var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();'], { type: 'text/javascript' }));
+    var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();\n(' + multiAddon.toString() + ')();'], { type: 'text/javascript' }));
     winWorker = new Worker(url);
     winWorker.onmessage = function(e) {
       // one update per round: only the finished estimate is shown
@@ -2281,7 +2352,8 @@ function requestWinChance() {
   }
   var job = { size: SIZE, np: NUM_PLAYERS, own: own, dots: dots, queue: queue, randomize: !!randomizeEnabled, round: roundNum,
               lpw: !!lastPlaceWins, lpwSettled: lpwSettled, elimOrder: elimOrder.slice(), forfeit: forfeitFlags, tour: tour,
-              budget: SIZE <= 10 ? 1200 : 1800, maxRollouts: 4000 };
+              // 3+ players on 8x8/10x10: Smartass-level finishes are slow there, so more time
+              budget: SIZE <= 5 ? 1200 : SIZE <= 10 ? (alive.filter(Boolean).length > 2 ? 3000 : 1200) : 1800, maxRollouts: 4000 };
   var since = Date.now() - winLastStart;
   if (since < 600) { winPendingJob = job; winThrottle = setTimeout(function() { var j = winPendingJob; winPendingJob = null; if (j && !gameIsOver()) sendWinJob(j); }, 600 - since); return; }
   sendWinJob(job);
@@ -5515,7 +5587,7 @@ function pumpLibJobs() {
   if (!libWorker) {
     try {
       var eng = document.getElementById('smartass-engine');
-      libWorker = new Worker(URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();'], { type: 'text/javascript' })));
+      libWorker = new Worker(URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();\n(' + multiAddon.toString() + ')();'], { type: 'text/javascript' })));
       libWorker.onmessage = function(e) {
         var d = e.data; if (!libBusy || d.id !== libBusy.id || !d.done) return;
         var info = libBusy.info; libBusy = null;
@@ -5771,7 +5843,8 @@ function reviewWorkerAddon() {
       });
     }
     var spent = 0, budget = job.budget || job.rPer * C.length;
-    function sim(o, k) { for (var r = 0; r < k; r++) { var res = rollout(o.j2, w); for (var k3 = 0; k3 < np; k3++) o.sum[k3] += res.g[k3]; o.n++; } spent += k; }
+    var strongSim = !job.lpw && typeof playoutStrong === 'function' && size <= 10;
+    function sim(o, k) { for (var r = 0; r < k; r++) { var res = strongSim ? playoutStrong(o.j2) : rollout(o.j2, w); for (var k3 = 0; k3 < np; k3++) o.sum[k3] += res.g[k3]; o.n++; } spent += k; }
     function val(o) { return o.sum[me] / o.n; }
     function se(o) { if (o.exact) return 0; var v = val(o); return Math.sqrt(Math.max(v * (1 - v), 0.01) / o.n); }
     var open = C.filter(function (o) { return !o.exact && !o.engine; }), n0 = job.n0 || (size <= 5 ? 24 : size <= 8 ? 12 : 8);
@@ -5978,7 +6051,7 @@ function runReviewAnalysis() {
     var nW = Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 2) - 1));
     if (!reviewWorkers.length) {
       var eng = document.getElementById('smartass-engine');
-      var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();\n(' + reviewWorkerAddon.toString() + ')();'], { type: 'text/javascript' }));
+      var url = URL.createObjectURL(new Blob([eng.textContent + '\n' + WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();\n(' + multiAddon.toString() + ')();\n(' + reviewWorkerAddon.toString() + ')();'], { type: 'text/javascript' }));
       for (var wi = 0; wi < nW; wi++) { var wk = new Worker(url); wk.onmessage = onReviewMessage; reviewWorkers.push(wk); }
     }
     nW = reviewWorkers.length;
