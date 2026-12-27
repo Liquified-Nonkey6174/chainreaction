@@ -129,6 +129,9 @@
     background: rgba(0,0,0,0.06); border: none; border-radius: 8px; cursor: pointer; color: var(--text-dark);
   }
 
+  /* the empty tournament panel only keeps the board centred: on narrower screens (phones in
+     landscape) the board needs that room more */
+  @media (max-width: 1000px) { .side-tourn-lb:not(.active) { display: none; } }
   @media (max-width: 700px) {
     .game-layout { flex-direction: column; align-items: stretch; }
     .side-lb { max-width: 100%; min-width: unset; width: 100%; order: -1; }
@@ -3958,6 +3961,35 @@ function updateBodyPadding() {
   }
 }
 
+// Width the game board can use: its row in the layout, less any panels beside it
+function boardAvailWidth() {
+  var wrap = document.querySelector('.grid-wrap'), lay = document.querySelector('.game-layout');
+  if (!wrap || !lay || !lay.offsetParent) return Math.max(0, window.innerWidth - 24);
+  var cs = getComputedStyle(lay), w = lay.clientWidth;
+  if (cs.flexDirection !== 'column') {
+    var gap = parseFloat(cs.columnGap || cs.gap) || 0;
+    for (var i = 0; i < lay.children.length; i++) {
+      var ch = lay.children[i];
+      if (ch === wrap || ch.contains(wrap) || getComputedStyle(ch).display === 'none') continue;
+      w -= ch.getBoundingClientRect().width + gap;
+    }
+  }
+  return Math.max(0, Math.min(w, window.innerWidth - 8));
+}
+
+// The board's usual sizes, shrunk to fit `avail` pixels (small phones, side panels in
+// landscape), down to 20px squares, which are still tappable; only past that does it scroll.
+function fitCellSize(n, avail, pad) {
+  var sz = cellSizeFor(n), cs = sz.cs, ds = sz.ds, g = sz.g;
+  if (!(avail > 0)) return sz;
+  var fitG = function(c) { return Math.max(2, Math.min(g, Math.round(c / 12))); };
+  var fit = Math.floor((avail - pad - (n - 1) * fitG(cs)) / n);
+  if (fit >= cs) return sz;
+  var ncs = Math.max(20, fit);
+  g = fitG(ncs); ncs = Math.max(20, Math.min(ncs, Math.floor((avail - pad - (n - 1) * g) / n)));
+  return { cs: ncs, ds: Math.max(4, Math.round(ds * ncs / cs)), g: g };
+}
+
 // Cell size / dot size / gap for a board of n x n (shared by the game and the playground)
 function cellSizeFor(n) {
   if (n <= 3) return { cs: 70, ds: 18, g: 5 };
@@ -3973,7 +4005,9 @@ function cellSizeFor(n) {
 
 function applyCellSize() {
   if (playgroundMode) return; // the playground sets its own sizes
-  var _sz = cellSizeFor(SIZE), cs = _sz.cs, ds = _sz.ds, g = _sz.g;
+  var grid = document.getElementById('grid'), pad = 20;
+  if (grid) { var gs = getComputedStyle(grid); pad = (parseFloat(gs.paddingLeft) || 0) + (parseFloat(gs.paddingRight) || 0) + (parseFloat(gs.borderLeftWidth) || 0) + (parseFloat(gs.borderRightWidth) || 0); }
+  var _sz = fitCellSize(SIZE, boardAvailWidth(), pad), cs = _sz.cs, ds = _sz.ds, g = _sz.g;
 
   document.documentElement.style.setProperty('--cell', cs + 'px');
   document.documentElement.style.setProperty('--dot-size', ds + 'px');
@@ -4696,7 +4730,7 @@ function showPlayground() {
   pgGeneration++;
 
   // Build grid
-  var _sz = cellSizeFor(pgSize), cs = _sz.cs, ds = _sz.ds, g = _sz.g;
+  var _sz = fitCellSize(pgSize, Math.min(window.innerWidth - 16, document.documentElement.clientWidth - 16), 16), cs = _sz.cs, ds = _sz.ds, g = _sz.g;
 
   var gridEl = document.createElement('div');
   gridEl.id = 'pg-grid';
