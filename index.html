@@ -2874,9 +2874,9 @@ var SIZES = [5, 8, 10, 12, 15, 20, 25, 30];
 var AI_DIFFICULTY = 'random';
 // Weakest to strongest (by measured rating). The in-between levels mix a stronger player
 // with a chance of a random move each turn.
-var AI_DIFFICULTIES = ['dumbass', 'subhuman', 'random', 'novice', 'casual', 'human', 'smart', 'clever', 'expert', 'master', 'smartass', 'genius', 'godlike'];
+var AI_DIFFICULTIES = ['dumbass', 'subhuman', 'random', 'novice', 'casual', 'human', 'smart', 'clever', 'expert', 'master', 'smartass', 'genius', 'godlike', 'omniscient'];
 var AI_DIFFICULTY_LABELS = { dumbass: 'Dumbass', subhuman: 'Subhuman', random: 'Random', novice: 'Novice', casual: 'Casual', human: 'Human', smart: 'Smart',
-                             clever: 'Clever', expert: 'Expert', master: 'Master', smartass: 'Smartass', genius: 'Genius', godlike: 'Godlike' };
+                             clever: 'Clever', expert: 'Expert', master: 'Master', smartass: 'Smartass', genius: 'Genius', godlike: 'Godlike', omniscient: 'Omniscient' };
 var AI_PROFILES = {
   novice: { base: 'human', rnd: 0.5 },
   casual: { base: 'human', rnd: 0.25 },
@@ -2889,7 +2889,10 @@ var AI_PROFILES = {
   genius: { base: 'smartass', rnd: 0, rolls: 100, book: true },
   // Genius's opening; then on 5x5 a trained neural network judges positions in its 1v1 search
   // (see VALUE_NET_5), on bigger boards it thinks 2.5x longer (see godlikeOpts)
-  godlike: { base: 'smartass', rnd: 0, rolls: 100, book: true, net: true }
+  godlike: { base: 'smartass', rnd: 0, rolls: 100, book: true, net: true },
+  // Genius's opening; then the alpha-beta engine with two players left, and simulated finishes
+  // for every candidate move with more (see aiWorkerAddon). Last Place Wins: plays as Godlike.
+  omniscient: { base: 'smartass', rnd: 0, rolls: 100, book: true, net: true, omni: true }
 };
 function aiBase(d) { return AI_PROFILES[d] ? AI_PROFILES[d].base : d; }
 // In Last Place Wins (first one knocked out wins) each level plays for that goal at its own
@@ -2917,16 +2920,72 @@ function godlikeOpts(size) {
 // Godlike thinks in a background worker so the board doesn't freeze while it does; the move
 // is played when it comes back, if it's still that player's turn in the same game.
 var deepWorker = null, deepWorkerFailed = false, deepJobId = 0, deepJobs = {};
+// Inside the AI worker. Godlike: Smartass's search with its options. Omniscient (not Last
+// Place Wins): with two players left, the alpha-beta engine picks the move; with more, every
+// candidate move gets Smartass-level simulated finishes (the engine judging the last two)
+// until the best one is clear, and the one that wins most often is played.
+function aiWorkerAddon() {
+  function smart(d) {
+    var b = [];
+    for (var r = 0; r < d.size; r++) { b.push([]); for (var c = 0; c < d.size; c++) b[r].push({ owner: d.own[r * d.size + c], dots: d.dots[r * d.size + c] }); }
+    var pk = null; try { pk = SmartassAI.pickMove(b, d.size, d.me, d.info, null, d.opts); } catch (err) {}
+    return pk ? pk[0] * d.size + pk[1] : -1;
+  }
+  function omni(d) {
+    var size = d.size, np = d.info.numPlayers, me = d.me, st = { own: Int16Array.from(d.own), dots: Int8Array.from(d.dots) };
+    var c0 = counts(st, np), alive = c0.map(function (x) { return x > 0; }), left = [];
+    for (var q = 0; q < np; q++) if (alive[q]) left.push(q);
+    var own = []; for (var i = 0; i < st.own.length; i++) if (st.own[i] === me) own.push(i);
+    if (own.length <= 1) return own.length ? own[0] : -1;
+    if (left.length === 2) {
+      var other = left[0] === me ? left[1] : left[0], o = new Array(st.own.length);
+      for (var k = 0; k < o.length; k++) o[k] = st.own[k] === me ? 0 : st.own[k] === other ? 1 : -1;
+      var r = AB.analyse(size, o, Array.prototype.slice.call(st.dots), 0, d.abMs);
+      if (r && r.move >= 0 && st.own[r.move] === me) return r.move;
+      return smart(d);
+    }
+    var sp = smart(d), cands = sp >= 0 ? [sp] : [];
+    own.forEach(function (x) { if (cands.indexOf(x) < 0 && st.dots[x] === 3 && cands.length < 14) cands.push(x); });
+    var rest = own.filter(function (x) { return cands.indexOf(x) < 0; });
+    for (var s1 = rest.length - 1; s1 > 0; s1--) { var j1 = Math.floor(Math.random() * (s1 + 1)); var t1 = rest[s1]; rest[s1] = rest[j1]; rest[j1] = t1; }
+    while (cands.length < 14 && rest.length) cands.push(rest.shift());
+    var dead = []; for (var q1 = 0; q1 < np; q1++) if (!alive[q1]) dead.push(q1);
+    var C = cands.map(function (x) {
+      var s2 = I.applyClick(st, size, np, x), c2 = counts(s2, np), elim = dead.slice(), others = 0;
+      for (var q2 = 0; q2 < np; q2++) { if (alive[q2] && !c2[q2]) elim.push(q2); if (q2 !== me && c2[q2]) others++; }
+      return { i: x, win: !others && c2[me] > 0, sum: 0, n: 0,
+               job: { size: size, np: np, own: s2.own, dots: s2.dots, queue: d.queueRest.filter(function (y) { return c2[y] > 0; }), randomize: d.randomize,
+                      elimOrder: elim, forfeit: [], tour: null, lpw: false } };
+    });
+    for (var w0 = 0; w0 < C.length; w0++) if (C[w0].win) return C[w0].i;
+    var v = function (x) { return x.sum / x.n; }, se = function (x) { var p = v(x); return Math.sqrt(Math.max(p * (1 - p), 0.02) / x.n); };
+    var sim = function (x, n) { for (var k2 = 0; k2 < n; k2++) { x.sum += playoutStrong(x.job).g[me]; x.n++; } };
+    var t0 = Date.now();
+    C.forEach(function (x) { sim(x, 4); });
+    while (Date.now() - t0 < d.mcMs) {
+      var best = C[0]; C.forEach(function (x) { if (v(x) > v(best)) best = x; });
+      var live = C.filter(function (x) { return x === best || v(x) + 2 * se(x) >= v(best) - 2 * se(best); });
+      if (live.length === 1) break;
+      live.forEach(function (x) { sim(x, 4); });
+    }
+    var b2 = C[0]; C.forEach(function (x) { if (v(x) > v(b2)) b2 = x; });
+    return b2.i;
+  }
+  onmessage = function (e) {
+    var d = e.data, mv = -1;
+    try { mv = d.mode === 'omni' && !d.info.lose ? omni(d) : smart(d); } catch (err) { try { mv = smart(d); } catch (e2) {} }
+    postMessage({ id: d.id, pick: mv >= 0 ? [Math.floor(mv / d.size), mv % d.size] : null });
+  };
+}
 function deepAIPick(diff, done) {
   var prof = AI_PROFILES[diff];
-  if (!prof || !prof.net || deepWorkerFailed || !window.Worker) return false;
+  if (!prof || !(prof.net || prof.omni) || deepWorkerFailed || !window.Worker) return false;
   try {
     if (!deepWorker) {
       var eng = document.getElementById('smartass-engine');
       var src = eng.textContent + '\ntry { SmartassAI.setValueNet(' + JSON.stringify(VALUE_NET_5) + '); } catch (e) {}\n' +
-        'onmessage = function (e) { var d = e.data, b = [];' +
-        'for (var r = 0; r < d.size; r++) { b.push([]); for (var c = 0; c < d.size; c++) b[r].push({ owner: d.own[r * d.size + c], dots: d.dots[r * d.size + c] }); }' +
-        'var pk = null; try { pk = SmartassAI.pickMove(b, d.size, d.me, d.info, null, d.opts); } catch (err) {} postMessage({ id: d.id, pick: pk }); };';
+        WIN_WORKER_SRC + '\n(' + forcedWinAddon.toString() + ')();\n' + abEngineFactory.toString() + '\n(' + abAddon.toString() + ')();\n(' +
+        multiAddon.toString() + ')();\n(' + aiWorkerAddon.toString() + ')();';
       deepWorker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
       deepWorker.onmessage = function(e) { var cb = deepJobs[e.data.id]; delete deepJobs[e.data.id]; if (cb) cb(e.data.pick); };
       deepWorker.onerror = function() { deepWorkerFailed = true; deepWorker = null; var js = deepJobs; deepJobs = {}; for (var k in js) js[k](null); };
@@ -2939,7 +2998,9 @@ function deepAIPick(diff, done) {
       if (!pick || !board[pick[0]] || board[pick[0]][pick[1]].owner !== me) pick = pickAIOwnCell(board, SIZE, me, 'smartass');
       if (pick) done(pick);
     };
-    deepWorker.postMessage({ id: id, size: SIZE, me: me, own: own, dots: dots, info: smartassInfo(me), opts: godlikeOpts(SIZE) });
+    deepWorker.postMessage({ id: id, size: SIZE, me: me, own: own, dots: dots, info: smartassInfo(me), opts: godlikeOpts(SIZE),
+                             mode: prof.omni ? 'omni' : 'godlike', abMs: 1000, mcMs: 1500, randomize: !!randomizeEnabled,
+                             queueRest: (turnQueue || []).filter(function(x) { return alive[x] && x !== me; }) });
     return true;
   } catch (e) { deepWorkerFailed = true; return false; }
 }
@@ -5170,7 +5231,9 @@ var RATING_START = 1200;
 // the rating new players start at).
 // Measured separately for 1v1 (r1) and multiplayer (rm) games, Human = 1200 in both. 1v1:
 // ~4,100 AI-vs-AI games plus ~600 Genius/Smartass and ~400 Godlike games (5x5 and 8x8 count
-// equally: Godlike won 68% against Smartass on 5x5 and 60% on 8x8). Multiplayer: ~4,200 AI-only games of
+// equally: Godlike won 68% against Smartass on 5x5 and 60% on 8x8). Omniscient: 87% (77 of 89)
+// against Godlike on 5x5 and 11 of 11 on 8x8; multiplayer: it won 44 of 46 3-player and 23
+// of 30 4-player 5x5 games against Godlikes (rougher: only the winner was recorded). Multiplayer: ~4,200 AI-only games of
 // 3-6 players, every pair in a game counted as a result (as multiplayer ratings work). In
 // multiplayer skill matters much less (more chaos, and you can survive by being ignored),
 // so the levels are much closer together.
@@ -5178,7 +5241,7 @@ var AI_RATINGS = /*AI_RATINGS*/ {
   dumbass: { r1: 460, rm: 820 }, subhuman: { r1: 500, rm: 890 }, random: { r1: 620, rm: 920 }, novice: { r1: 890, rm: 1070 },
   casual: { r1: 1090, rm: 1110 }, human: { r1: 1200, rm: 1200 }, smart: { r1: 1250, rm: 1200 }, clever: { r1: 1380, rm: 1250 },
   expert: { r1: 1520, rm: 1290 }, master: { r1: 1700, rm: 1350 }, smartass: { r1: 1890, rm: 1390 }, genius: { r1: 1940, rm: 1390 },
-  godlike: { r1: 1990, rm: 1410 }
+  godlike: { r1: 1990, rm: 1410 }, omniscient: { r1: 2370, rm: 1790 }
 } /*AI_RATINGS_END*/;
 function aiRating(d, cat) { var r = AI_RATINGS[d]; return r ? r[cat || 'r1'] : RATING_START; }
 // for the difficulty buttons: the rating that applies to the game being set up

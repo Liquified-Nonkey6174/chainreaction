@@ -66,6 +66,7 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
   | Smartass | 1890 | 1390 |
   | Genius | 1940 | 1390 |
   | Godlike | 1990 | 1410 |
+  | Omniscient | 2370 | 1790 |
 
 - 1v1: ~4,100 AI-vs-AI games (5x5 and 8x8), plus ~600 Genius-vs-Smartass games and ~360
   Godlike games. 5x5 and 8x8 count equally.
@@ -83,6 +84,11 @@ Status: built (December 2026). Code: the "RATINGS (Elo)" section of index.html.
   It won 68% of 5x5 games and 60% of 8x8 games against Smartass, and 57.5% of 5x5 games against
   Genius. In multiplayer it only helps once two players are left. How it was trained:
   `tools/ai-training/README.md`.
+- Omniscient is Genius's opening plus, with two players left, the alpha-beta engine from the
+  engine-analysis page choosing the move (1s), and with more players, Smartass-level simulated
+  finishes for every candidate move (1.5s, the engine judging the last two). It won 87% of 5x5
+  and 11 of 11 8x8 games against Godlike in 1v1, and 44 of 46 3-player / 23 of 30 4-player 5x5
+  games against Godlikes. Last Place Wins: plays as Godlike.
 - In-between strengths (e.g. "1300 AI") by blending, e.g. Smartass with a chance of a random move,
   calibrated the same way. Lets the game offer "play an AI near my rating".
 
