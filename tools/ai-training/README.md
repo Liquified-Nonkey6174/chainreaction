@@ -69,3 +69,15 @@ placer }` object for `OPENING_BOOK` in `index.html`.
 ```bash
 node book.js 5 0 4 300   # part 0 of 4, 300 games per opening; run parts 1-3 alongside
 ```
+
+## Engine opening book (Omniscient)
+
+For every 2-player opening, the two opening 3s become 4s and burst (the game's rule, which the
+alpha-beta engine doesn't model), and the engine judges the position after that. Merge the
+parts into `ENGINE_BOOK` in `index.html` (`{ "5": { "a,b": chance of the 1st placer }, ... }`).
+
+```bash
+node engbook.js 5 0 4 4000   # size, part, parts, ms per opening; run parts 1-3 alongside
+```
+
+Used: 5x5 at 4s, 8x8 at 2s, 10x10 at 1.2s, 12x12 at 0.8s per opening (about 20 minutes on 4 cores).
