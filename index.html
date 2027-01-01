@@ -2212,7 +2212,7 @@ function multiAddon() {
       lead.forEach(function (pl) { t[pl] += share * weight; });
     }
   }
-  self.playoutStrong = function (job) {
+  self.playoutStrong = function (job, deadline) {
     if (!FAST || FAST.size !== job.size) {
       FAST = { size: job.size }; var d = I.DEFAULT_OPTS; for (var k in d) FAST[k] = d[k]; FAST.timeMs2p = 40; FAST.depth2p = 4;
     }
@@ -2222,6 +2222,7 @@ function multiAddon() {
     var queue = job.queue.filter(function (x) { return alive[x]; }), cap = size * size * 4 + 150, b = [];
     for (var r = 0; r < size; r++) { b.push([]); for (var cc = 0; cc < size; cc++) b[r].push({ owner: -1, dots: 0 }); }
     for (var m = 0; m < cap; m++) {
+      if (deadline && (m & 3) === 0 && Date.now() > deadline) return null; // out of time: this finish doesn't count
       var left = []; for (var q = 0; q < np; q++) if (alive[q]) left.push(q);
       if (left.length <= 1) break;
       if (!queue.length) {
@@ -2946,6 +2947,9 @@ function aiWorkerAddon() {
       return smart(d);
     }
     var sp = smart(d), cands = sp >= 0 ? [sp] : [];
+    // simulated finishes are too slow on big boards to be worth it: play Godlike's move there
+    if (size > 10 || d.mcMs <= 0) return sp;
+    var deadline = d.t0 + d.mcMs;
     own.forEach(function (x) { if (cands.indexOf(x) < 0 && st.dots[x] === 3 && cands.length < 14) cands.push(x); });
     var rest = own.filter(function (x) { return cands.indexOf(x) < 0; });
     for (var s1 = rest.length - 1; s1 > 0; s1--) { var j1 = Math.floor(Math.random() * (s1 + 1)); var t1 = rest[s1]; rest[s1] = rest[j1]; rest[j1] = t1; }
@@ -2960,20 +2964,31 @@ function aiWorkerAddon() {
     });
     for (var w0 = 0; w0 < C.length; w0++) if (C[w0].win) return C[w0].i;
     var v = function (x) { return x.sum / x.n; }, se = function (x) { var p = v(x); return Math.sqrt(Math.max(p * (1 - p), 0.02) / x.n); };
-    var sim = function (x, n) { for (var k2 = 0; k2 < n; k2++) { x.sum += playoutStrong(x.job).g[me]; x.n++; } };
-    var t0 = Date.now();
-    C.forEach(function (x) { sim(x, 4); });
-    while (Date.now() - t0 < d.mcMs) {
-      var best = C[0]; C.forEach(function (x) { if (v(x) > v(best)) best = x; });
-      var live = C.filter(function (x) { return x === best || v(x) + 2 * se(x) >= v(best) - 2 * se(best); });
+    // every finish is checked against the deadline (a finish still running then is dropped)
+    var sim = function (x, n) {
+      for (var k2 = 0; k2 < n; k2++) { if (Date.now() > deadline) return false; var r2 = playoutStrong(x.job, deadline); if (!r2) return false; x.sum += r2.g[me]; x.n++; }
+      return true;
+    };
+    // one finish each first, most promising candidates first (Smartass's pick leads), then more
+    // for the ones that could still be best, until the time is up
+    for (var c1 = 0; c1 < C.length; c1++) if (!sim(C[c1], 1)) break;
+    var sampled = function () { return C.filter(function (x) { return x.n > 0; }); };
+    while (Date.now() < deadline) {
+      var S = sampled(); if (S.length < C.length) break;
+      var best = S[0]; S.forEach(function (x) { if (v(x) > v(best)) best = x; });
+      var live = S.filter(function (x) { return x === best || v(x) + 2 * se(x) >= v(best) - 2 * se(best); });
       if (live.length === 1) break;
-      live.forEach(function (x) { sim(x, 4); });
+      var more = true; for (var l1 = 0; l1 < live.length && more; l1++) more = sim(live[l1], 2);
+      if (!more) break;
     }
-    var b2 = C[0]; C.forEach(function (x) { if (v(x) > v(b2)) b2 = x; });
-    return b2.i;
+    var S2 = sampled();
+    if (!S2.length) return sp;
+    // candidates with very few finishes are too uncertain to overrule Smartass's pick
+    var b2 = null; S2.forEach(function (x) { if (x.n >= 3 || x.i === sp) { if (!b2 || v(x) > v(b2)) b2 = x; } });
+    return (b2 || S2[0]).i;
   }
   onmessage = function (e) {
-    var d = e.data, mv = -1;
+    var d = e.data, mv = -1; d.t0 = Date.now();
     try { mv = d.mode === 'omni' && !d.info.lose ? omni(d) : smart(d); } catch (err) { try { mv = smart(d); } catch (e2) {} }
     postMessage({ id: d.id, pick: mv >= 0 ? [Math.floor(mv / d.size), mv % d.size] : null });
   };
